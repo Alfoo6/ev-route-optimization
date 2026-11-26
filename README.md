@@ -66,6 +66,20 @@ Les dades són registres d'infraestructura i no garanteixen que tots els carrega
 
 ### Altres fonts previstes
 
+- **Open Charge Map:** API JSON amb punts de recàrrega d'Espanya (`maxresults=5000`).
+  Cal una clau gratuïta: inicia sessió i registra una aplicació a
+  [Open Charge Map](https://openchargemap.org/profile). Copia `.env.example` a
+  `.env` i posa-hi la clau:
+
+  ```powershell
+  if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+  # Edita .env i substitueix el valor buit per la teva clau
+  python scripts/04_download_openchargemap.py
+  ```
+
+  La petició envia la clau com a capçalera `X-API-Key`. `.env` està exclòs de Git;
+  la clau definida a l'entorn té prioritat. La resposta es desa a `data/raw/openchargemap_es.json`.
+  El fitxer queda exclòs del control de versions perquè `data/raw/` ja és a `.gitignore`.
 - **OpenStreetMap / OSRM:** distàncies i temps estimats per carretera.
 - **Natural Resources Canada:** consum i autonomia dels vehicles elèctrics.
 - **Tarifes de recàrrega:** dades verificades o escenaris simulats.
@@ -95,11 +109,13 @@ ev-route-optimization/
 │   ├── 01_inspect_data.py         # Inspecció inicial del CSV
 │   ├── 02_analyze_chargers.py     # Anàlisi de carregadors i anomalies
 │   ├── 03_prepare_chargers.py     # Selecció i exportació de candidats
+│   ├── 04_download_openchargemap.py # Descàrrega dels punts d'Open Charge Map
 │   └── charger_data.py            # Lectura i conversions compartides
 ├── src/                           # Codi del model d'optimització (pendent)
 ├── tests/
 │   ├── test_analyze_chargers.py   # Proves de conversió i validació
-│   └── test_prepare_chargers.py   # Proves de filtres i recomptes
+│   ├── test_prepare_chargers.py   # Proves de filtres i recomptes
+│   └── test_download_openchargemap.py # Proves de la descàrrega JSON
 ├── .gitignore
 ├── README.md
 └── requirements.txt               # Dependències de Python
