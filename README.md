@@ -2,6 +2,9 @@
 
 Projecte d'**Enginyeria de Dades i Optimització** centrat en la planificació òptima de rutes per a vehicles elèctrics.
 
+## Dades
+http://energia.serviciosmin.gob.es/Ripree/ExportarInstalaciones/Export#
+
 ## Objectiu
 
 Desenvolupar un model d'optimització de rutes entre un origen i una destinació, considerant l'autonomia del vehicle i les possibles parades de recàrrega.
