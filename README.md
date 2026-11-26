@@ -81,6 +81,28 @@ El projecte es divideix en les fases següents:
 5. Implementació del model en Python.
 6. Experimentació i comparació de resultats.
 
+## Estructura del projecte
+
+```text
+ev-route-optimization/
+├── data/
+│   └── raw/
+│       └── chargers_spain.csv      # Dataset original de carregadors
+├── results/                       # Resultats de les anàlisis i experiments
+├── scripts/
+│   ├── 01_inspect_data.py         # Inspecció inicial del CSV
+│   ├── 02_analyze_chargers.py     # Anàlisi de carregadors i anomalies
+│   └── charger_data.py            # Lectura compartida del dataset
+├── src/                           # Codi del model d'optimització (pendent)
+├── tests/
+│   └── test_analyze_chargers.py   # Proves de conversió i validació
+├── .gitignore
+├── README.md
+└── requirements.txt               # Dependències de Python
+```
+
+Les carpetes `data/raw/` i `results/` estan excloses del control de versions. Les carpetes `src/` i `results/` estan buides actualment. L'entorn virtual local (`.venv/`) i les memòries cau de Python s'ometen de l'estructura i també estan exclosos del control de versions.
+
 ## Estat actual
 
 **Fase d'exploració de dades.**
