@@ -1,20 +1,11 @@
 
-from pathlib import Path
-import pandas as pd
-
-DATA_PATH = Path(__file__).resolve().parents[1] / "data/raw/chargers_spain.csv"
+from charger_data import DATA_PATH, load_chargers
 
 print("EV ROUTING - DATA INSPECTION")
 print("=" * 50)
 
 # Load dataset
-df = pd.read_csv(
-    DATA_PATH,
-    sep=";",
-    # The source export is UTF-16 little-endian without a byte-order mark.
-    encoding="utf-16-le",
-    low_memory=False,
-)
+df = load_chargers(DATA_PATH)
 
 # Basic information
 print(f"\nTotal rows: {len(df):,}")
