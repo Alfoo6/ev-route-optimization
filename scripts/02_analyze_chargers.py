@@ -7,46 +7,20 @@ Executa: python scripts/02_analyze_chargers.py
 import argparse
 import csv
 from datetime import datetime
-import re
 import sys
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
-from charger_data import DATA_PATH, load_chargers
+from charger_data import (
+    DATA_PATH, DATE_COLUMN, INSTALLATION, load_chargers,
+    numeric_values, prepare_data, text_values,
+)
 
 
-DATE_COLUMN = "FECHA DE ULTIMA MODIFICACION"
-INSTALLATION = "COD.INSTALACION"
 POWER_LABELS = ["(0, 7.4]", "(7.4, 22]", "(22, 50]", "(50, 150]",
                 "(150, 350]", "> 350"]
-
-
-def text_values(values: pd.Series) -> pd.Series:
-    """Treu només espais externs i l'embolcall literal d'Excel =\"...\"."""
-    return (values.astype("string").str.strip()
-            .str.replace(r'^="(.*)"$', r'\1', regex=True).str.strip()
-            .replace("", pd.NA))
-
-
-def numeric_values(values: pd.Series, *, power: bool = False) -> pd.Series:
-    text = text_values(values)
-    if power:
-        # Una unitat desconeguda no es converteix silenciosament a kW.
-        text = text.str.replace(r"\s*kW$", "", regex=True, flags=re.IGNORECASE).str.strip()
-    return pd.to_numeric(text.str.replace(",", ".", regex=False), errors="coerce")
-
-
-def prepare_data(raw: pd.DataFrame) -> pd.DataFrame:
-    df = raw.copy()
-    df["latitud_num"] = numeric_values(df["LATITUD"])
-    df["longitud_num"] = numeric_values(df["LONGITUD"])
-    df["potencia_kw"] = numeric_values(df["POTENCIA MAXIMA"], power=True)
-    df["data_modificacio"] = pd.to_datetime(
-        text_values(df[DATE_COLUMN]), format="%d/%m/%Y %H:%M:%S", errors="coerce"
-    )
-    return df
 
 
 def audit_csv(path=DATA_PATH) -> tuple[int, int]:

@@ -86,27 +86,44 @@ El projecte es divideix en les fases següents:
 ```text
 ev-route-optimization/
 ├── data/
-│   └── raw/
-│       └── chargers_spain.csv      # Dataset original de carregadors
+│   ├── raw/
+│   │   └── chargers_spain.csv      # Dataset original de carregadors
+│   └── processed/
+│       └── chargers_candidates.csv # Connectors candidats per al model
 ├── results/                       # Resultats de les anàlisis i experiments
 ├── scripts/
 │   ├── 01_inspect_data.py         # Inspecció inicial del CSV
 │   ├── 02_analyze_chargers.py     # Anàlisi de carregadors i anomalies
-│   └── charger_data.py            # Lectura compartida del dataset
+│   ├── 03_prepare_chargers.py     # Selecció i exportació de candidats
+│   └── charger_data.py            # Lectura i conversions compartides
 ├── src/                           # Codi del model d'optimització (pendent)
 ├── tests/
-│   └── test_analyze_chargers.py   # Proves de conversió i validació
+│   ├── test_analyze_chargers.py   # Proves de conversió i validació
+│   └── test_prepare_chargers.py   # Proves de filtres i recomptes
 ├── .gitignore
 ├── README.md
 └── requirements.txt               # Dependències de Python
 ```
 
-Les carpetes `data/raw/` i `results/` estan excloses del control de versions. Les carpetes `src/` i `results/` estan buides actualment. L'entorn virtual local (`.venv/`) i les memòries cau de Python s'ometen de l'estructura i també estan exclosos del control de versions.
+Les carpetes `data/raw/`, `data/processed/` i `results/` estan excloses del control de versions. Les carpetes `src/` i `results/` estan buides actualment. L'entorn virtual local (`.venv/`) i les memòries cau de Python s'ometen de l'estructura i també estan exclosos del control de versions.
+
+## Preparació de candidats
+
+```bash
+python scripts/03_prepare_chargers.py
+python -m unittest discover -s tests -v
+```
+
+El script valida coordenades i potències, selecciona territoris peninsulars i comprova que les coordenades siguin compatibles amb una caixa peninsular aproximada, excloent la caixa de Balears. Els territoris desconeguts o incomplets i totes les exclusions es comptabilitzen al terminal; no s'utilitza una frontera GIS.
+
+El resultat inclou connectors **DC + CCS2 de 50 kW o més**, amb accessibilitat diferent de `NO`. `NODISPONIBLE`, els valors absents i altres valors d'accessibilitat desconeguts es conserven i es marquen amb `accessibilitat_desconeguda=True`. Aquesta marca no acredita que una estació sigui pública. El llindar de 150 kW només es mostra com a subconjunt informatiu.
+
+El CSV `data/processed/chargers_candidates.csv` es desa en UTF-8 amb separador de comes. Conserva els identificadors i les metadades originals, afegeix `latitud_num`, `longitud_num`, `potencia_kw` i `data_modificacio`, i manté una fila per registre candidat. En rellegir-lo, cal tractar els identificadors com a text per conservar possibles zeros inicials. No s'aplica cap filtre per antiguitat, no s'agreguen ni dedupliquen files i no es modifica el CSV original.
 
 ## Estat actual
 
-**Fase d'exploració de dades.**
+**Fase de preparació de dades.**
 
-S'ha completat la inspecció inicial del dataset espanyol, l'anàlisi de les característiques dels carregadors i la validació de la lectura amb tests unitaris.
+S'ha completat la inspecció inicial del dataset espanyol, l'anàlisi dels carregadors i la preparació dels candidats peninsulars, amb tests unitaris de conversió, filtres i recomptes.
 
-El següent pas és seleccionar els carregadors adequats per a trajectes de llarga distància i preparar les dades que utilitzarà el model d'optimització.
+El següent pas és definir el model RCSP i preparar les distàncies i els temps de conducció. OSRM i l'algorisme RCSP encara no estan implementats.
