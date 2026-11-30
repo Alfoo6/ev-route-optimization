@@ -1,10 +1,13 @@
 .venv/
 .env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
 
 data/raw/
 data/processed/*
 !data/processed/chargers_candidates.csv
+!data/processed/chargers.csv
 
 results/
