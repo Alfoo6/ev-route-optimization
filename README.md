@@ -219,6 +219,27 @@ La comparació opcional antiga de `05` continua disponible sense `--no-miteco`.
 Els dos CSV expressament permesos a Git són `chargers.csv` (actiu) i
 `chargers_candidates.csv` (històric); no es creen altres CSV nous.
 
+## Dades de vehicles elèctrics i híbrids
+
+El catàleg d'EV Database de l'enllaç sol·licitat no proporciona una exportació
+CSV pública i reutilitzable, així que el script usa el fallback obert de
+Transport Canada: els recursos de vehicles elèctrics de bateria (BEV) i
+híbrids endollables (PHEV). Els CSV originals es desen o es reutilitzen a
+`data/raw/` i no se sobreescriuen; el resultat normalitzat es desa a
+`data/processed/e_cars.csv`.
+
+```powershell
+python -B scripts/07_prepare_and_download_e-cars.py
+```
+
+El script baixa només els recursos absents, valida les columnes i combina els
+dos tipus en un esquema comú sense descartar registres. Si cal regenerar la
+sortida, cal autoritzar-ho explícitament:
+
+```powershell
+python -B scripts/07_prepare_and_download_e-cars.py --overwrite
+```
+
 ## Proper desenvolupament
 
 Definir un vehicle i un RCSP petit, validar una mostra de tarifes i accessos,
