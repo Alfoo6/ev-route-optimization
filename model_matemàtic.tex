@@ -1,0 +1,289 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[catalan]{babel}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{eurosym}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{hyperref}
+\hypersetup{hidelinks} % Elimina els recuadres de colors dels enllaços (índex, referències)
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\B}{\{0,1\}}
+\newcommand{\Bmin}{B_{\min}}
+\newcommand{\Bmax}{B_{\max}}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{\fill}
+    
+    {\LARGE \bfseries Model matemàtic per a l'optimització de rutes\\ de vehicles elèctrics amb recàrrega \par}
+    \vspace{1.5cm}
+    {\large Grup 5 \par}
+    {\large Alfons Baiges, Héctor Berger, Yuehan Lin, Gonzalo Maurín, Ferran Torner \par}
+    
+    \vspace*{\fill} % Equilibra l'espai de sota
+\end{titlepage}
+
+\newpage
+\tableofcontents
+\newpage
+
+%--------------------------------------------------------------------
+\section{Definició de l'objectiu}
+%--------------------------------------------------------------------
+
+Aquest document descriu un model matemàtic per planificar un viatge en vehicle elèctric: el cotxe ha d'arribar a la destinació, però pel camí s'ha de quedar sense bateria el menys possible i, quan calgui, parar a recarregar.
+
+Donats un origen $o$ i una destinació $d$, es vol determinar el recorregut d'un vehicle elèctric que:
+\begin{itemize}[noitemsep]
+  \item decideix \textbf{quines estacions de recàrrega} s'utilitzen i en quin ordre;
+  \item decideix \textbf{quanta energia} es carrega a cada estació;
+  \item respecta sempre la capacitat de la bateria i una reserva mínima de seguretat;
+  \item minimitza un compromís entre \textbf{temps total de viatge} i \textbf{cost econòmic} de la recàrrega.
+\end{itemize}
+
+A diferència d'un navegador convencional, no n'hi ha prou amb el camí més curt o ràpid; hem de tindre en compte que l'energia es va consumint i que haurem reposar tent en compte temps i diners.
+
+%--------------------------------------------------------------------
+\section{Conjunts i graf}
+%--------------------------------------------------------------------
+
+Primer representem el problema com un graf. Els nodes són l'origen, la destinació i els carregadors; els arcs són els trajectes possibles per carretera entre ells.
+
+Es considera un graf dirigit $G=(V,A)$ construït a partir de les dades d'Open Charge Map (carregadors) i d'OSRM (distàncies i temps per carretera).
+
+\begin{description}[leftmargin=2.2cm,style=nextline]
+  \item[$o,\ d$] Nodes d'origen i de destinació.
+  \item[$\mathcal{C}$] Conjunt de carregadors candidats situats dins del corredor geogràfic al voltant de la ruta base. Cada carregador compleix: connector CCS2, corrent contínu (DC), potència declarada $\geq 50$~kW, ubicació peninsular i tarifa DC en \euro/kWh interpretable. Amb $n=|\mathcal{C}|$.
+  \item[$V$] Conjunt de nodes: $V=\{o,d\}\cup\mathcal{C}$, amb $|V|=n+2$.
+  \item[$A$] Conjunt d'arcs dirigits (trajectes per carretera): $A\subseteq\{(i,j)\in V\times V : i\neq d,\ j\neq o,\ i\neq j\}$. Per exemple, en un trajecte Barcelona--Madrid, $|V|=20$ i $|A|=380$ (graf complet dirigit, ja que $t_{ij}\neq t_{ji}$ en general).
+  \item[$A^{\mathrm{f}}\subseteq A$] Arcs \emph{energèticament factibles}: $A^{\mathrm{f}}=\{(i,j)\in A: E_{ij}\leq \Bmax-\Bmin\}$. Els arcs fora d'aquest conjunt no poden recórrer-se mai.
+  \item[$\delta^+(i),\ \delta^-(i)$] Arcs sortints i entrants del node $i$ dins d'$A^{\mathrm{f}}$.
+\end{description}
+
+%--------------------------------------------------------------------
+\section{Paràmetres}
+%--------------------------------------------------------------------
+
+Venen de la xarxa de carreteres, del cotxe i de les estacions.
+
+\subsection{Paràmetres de la xarxa (OSRM)}
+Descriuen quant costa, en distància i temps, anar d'un node a un altre.
+\begin{description}[leftmargin=2.2cm,style=nextline]
+  \item[$d_{ij}$] Distància per carretera de l'arc $(i,j)$ (km).
+  \item[$t_{ij}$] Temps de conducció de l'arc $(i,j)$ (min).
+\end{description}
+
+\subsection{Paràmetres del vehicle}
+Recullen les característiques de la bateria i del cotxe.
+\begin{description}[leftmargin=2.2cm,style=nextline]
+  \item[$c$] Consum per carretera (kWh/100~km).
+  \item[$\Bmax$] Capacitat útil de la bateria (kWh).
+  \item[$B_0$] Energia inicial a l'origen (kWh), amb $B_0\leq\Bmax$.
+  \item[$\Bmin$] Reserva mínima de bateria (kWh) que s'ha de conservar a tots els nodes.
+  \item[$P^{\mathrm{veh}}$] Potència màxima de càrrega DC acceptada pel vehicle (kW).
+\end{description}
+
+\subsection{Paràmetres de les estacions}
+Indiquen com de ràpida i de cara és cada estació, i quin pes es dona al cost respecte al temps.
+\begin{description}[leftmargin=2.2cm,style=nextline]
+  \item[$P_k^{\mathrm{st}}$] Potència màxima declarada de l'estació $k\in\mathcal{C}$ (kW).
+  \item[$p_k$] Tarifa DC declarada de l'estació $k$ (\euro/kWh).
+  \item[$\tau$] Temps fix per parada de recàrrega (min), que es comptabilitza una sola vegada per visita.
+  \item[$\lambda$] Pes del cost econòmic en l'objectiu (min/\euro).
+\end{description}
+
+\subsection{Paràmetres derivats}
+Aquestes quantitats es calculen a partir de les anteriors i simplifiquen l'escriptura del model. Per exemple, l'energia gastada en un arc depèn de la seva distància i del consum del cotxe.
+\begin{align}
+  E_{ij} &= \frac{d_{ij}\,c}{100} &&\text{(energia consumida a l'arc $(i,j)$, kWh)}, \label{eq:Eij}\\[2pt]
+  P_k &= \min\bigl(P^{\mathrm{veh}},\,P_k^{\mathrm{st}}\bigr) &&\text{(potència efectiva de càrrega a $k$, kW)}, \label{eq:Pk}\\[2pt]
+  \theta_k &= \frac{60}{P_k} &&\text{(minuts per cada kWh carregat a $k$)}, \label{eq:theta}\\[2pt]
+  M_{ij} &= \Bmax-\Bmin+E_{ij} &&\text{(constant ``big-}M\text{'' de l'arc $(i,j)$)}. \label{eq:M}
+\end{align}
+La potència efectiva \eqref{eq:Pk} és la menor entre el que dona l'estació i el que accepta el cotxe, perquè la càrrega no pot anar més ràpid que el més lent dels dos. La constant $M_{ij}$ s'utilitza més endavant per «activar» o «desactivar» restriccions.
+
+La taula següent recull els valors numèrics emprats en aquesta primera versió.
+
+\begin{table}[h]
+\centering
+\caption{Valors dels paràmetres a la primera versió del model.}
+\begin{tabular}{llr}
+\toprule
+Paràmetre & Descripció & Valor \\
+\midrule
+Vehicle & Tesla Model 3 Premium-I 2026 & --- \\
+$\Bmax$ & Capacitat útil (estimada) & $70{,}839$ kWh \\
+$B_0$ & Energia inicial (100\,\%) & $70{,}839$ kWh \\
+$\Bmin$ & Reserva mínima & $6$ kWh \\
+$c$ & Consum per carretera & $16{,}1$ kWh/100~km \\
+$P^{\mathrm{veh}}$ & Potència màxima DC (hipòtesi) & $150$ kW \\
+$\tau$ & Temps fix per parada & $5$ min \\
+Connector & Compatible & CCS2 \\
+$\eta$ & Eficiència de càrrega (simplificació) & $100\,\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%--------------------------------------------------------------------
+\section{Variables de decisió}
+%--------------------------------------------------------------------
+
+Tenim variables binàries (sí/no) i variables contínues (quantitats d'energia).
+
+\begin{table}[h]
+\centering
+\caption{Variables de decisió del model.}
+\begin{tabular}{@{}lllp{7.2cm}@{}}
+\toprule
+Variable & Domini & Índexs & Significat \\
+\midrule
+$x_{ij}$ & $\B$ & $(i,j)\in A^{\mathrm{f}}$ & Val 1 si el vehicle condueix directament de $i$ a $j$. \\
+$y_k$ & $\B$ & $k\in\mathcal{C}$ & Val 1 si l'estació $k$ forma part de la ruta. \\
+$z_k$ & $\B$ & $k\in\mathcal{C}$ & Val 1 si es fa una parada de recàrrega a l'estació $k$ (s'hi carrega energia). \\
+$q_k$ & $\R_{\geq 0}$ & $k\in\mathcal{C}$ & Energia carregada a l'estació $k$ (kWh). \\
+$b_i^{\mathrm{in}}$ & $\R_{\geq 0}$ & $i\in V$ & Energia de la bateria en arribar al node $i$ (kWh). \\
+$b_i^{\mathrm{out}}$ & $\R_{\geq 0}$ & $i\in V$ & Energia de la bateria en sortir del node $i$ (kWh). \\
+$u_i$ & $\R$ & $i\in\mathcal{C}$ & Variable d'ordre de visita (eliminació de subcicles). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Amb aquestes variables es defineixen quatre quantitats auxiliars: el temps de conducció, el temps de recàrrega, el temps de parades i el cost econòmic.
+
+Variables auxiliars (expressions lineals, no variables independents):
+\begin{align}
+  T^{\mathrm{cond}} &= \sum_{(i,j)\in A^{\mathrm{f}}} t_{ij}\,x_{ij}, &
+  T^{\mathrm{rec}} &= \sum_{k\in\mathcal{C}} \theta_k\, q_k, \\
+  T^{\mathrm{par}} &= \tau\sum_{k\in\mathcal{C}} z_k, &
+  C^{\mathrm{tot}} &= \sum_{k\in\mathcal{C}} p_k\, q_k.
+\end{align}
+
+%--------------------------------------------------------------------
+\section{Funció objectiu}
+%--------------------------------------------------------------------
+
+L'objectiu és trobar la ruta "més bona", és a dir, aquella que minimitzi temps i cost. 
+
+Per poder sumar temps i diners en una sola xifra, es converteix el cost en minuts equivalents mitjançant el pes $\lambda$.
+
+Es minimitza el temps total ``equivalent'', que combina el temps de viatge i el cost econòmic ponderat:
+\begin{equation}
+  \boxed{\;
+  \min\ J \;=\; \underbrace{\sum_{(i,j)\in A^{\mathrm{f}}} t_{ij}\,x_{ij}}_{T^{\mathrm{cond}}}
+  \;+\; \underbrace{\sum_{k\in\mathcal{C}} \frac{60}{P_k}\,q_k}_{T^{\mathrm{rec}}}
+  \;+\; \underbrace{\tau\sum_{k\in\mathcal{C}} z_k}_{T^{\mathrm{par}}}
+  \;+\; \lambda\underbrace{\sum_{k\in\mathcal{C}} p_k\,q_k}_{C^{\mathrm{tot}}}\;}
+  \label{eq:obj}
+\end{equation}
+
+El paràmetre $\lambda\geq 0$ (min/\euro) fixa el compromís temps--cost:
+\begin{itemize}[noitemsep]
+  \item $\lambda=0$: només es minimitza el temps total de viatge.
+  \item $\lambda>0$: també es penalitza el cost de recàrrega; per exemple, $\lambda=10$ equival a valorar 1~\euro{} com 10~minuts de viatge.
+\end{itemize}
+
+Reordenant els termes, la part dependent de $q_k$ és $\bigl(\theta_k+\lambda p_k\bigr)q_k$: el cost marginal d'un kWh a l'estació $k$ és
+\begin{equation}
+  w_k=\frac{60}{P_k}+\lambda\,p_k \quad\text{(min equivalents per kWh)},
+\end{equation}
+cosa que explica que, quan $\lambda$ augmenta, el model prefereixi estacions barates encara que siguin més lentes.
+
+%--------------------------------------------------------------------
+\section{Restriccions}
+%--------------------------------------------------------------------
+
+Les restriccions són les regles que ha de complir qualsevol ruta vàlida. Es divideixen en tres grups: que el camí sigui coherent, que no hi hagi cicles absurds i que la bateria no es buidi mai.
+
+\subsection{Flux del camí de l'origen a la destinació}
+Aquestes equacions asseguren que la ruta comença a l'origen, acaba a la destinació i que, si passa per una estació, hi entra i en surt.
+\begin{align}
+  \sum_{j:(o,j)\in\delta^+(o)} x_{oj} &= 1, \label{eq:src}\\
+  \sum_{i:(i,d)\in\delta^-(d)} x_{id} &= 1, \label{eq:snk}\\
+  \sum_{(i,k)\in\delta^-(k)} x_{ik} &= \sum_{(k,j)\in\delta^+(k)} x_{kj} = y_k, \qquad \forall k\in\mathcal{C}. \label{eq:flow}
+\end{align}
+La restricció \eqref{eq:flow} imposa que una estació només forma part de la ruta si el camí hi entra i en surt, i que es visita com a màxim una vegada.
+
+\subsection{Eliminació de subcicles (MTZ)}
+Sense cap control addicional, el model podria crear «bucles» d'estacions desconnectats de la ruta principal. Les restriccions MTZ ho eviten assignant a cada estació un número d'ordre de visita.
+\begin{equation}
+  u_i-u_j+n\,x_{ij}\;\leq\; n-1,\qquad \forall (i,j)\in A^{\mathrm{f}},\ i,j\in\mathcal{C},
+  \label{eq:mtz}
+\end{equation}
+\begin{equation}
+  1\leq u_i\leq n,\qquad \forall i\in\mathcal{C}.
+\end{equation}
+Evita cicles desconnectats de l'origen i de la destinació.
+
+\subsection{Balanç energètic}
+Aquí es controla l'energia de la bateria al llarg del viatge: quanta en té el cotxe en arribar a cada node i quanta en té en sortir.
+
+\paragraph{Energia inicial a l'origen.}
+El cotxe surt de l'origen amb la bateria inicial $B_0$.
+\begin{equation}
+  b_o^{\mathrm{out}}=B_0,\qquad b_o^{\mathrm{in}}=B_0 .
+  \label{eq:init}
+\end{equation}
+
+\paragraph{Recàrrega a cada estació.}
+En una estació, l'energia en sortir és la d'arribada més l'energia carregada. Només es pot carregar si s'hi fa parada.
+\begin{align}
+  b_k^{\mathrm{out}} &= b_k^{\mathrm{in}}+q_k, & \forall k\in\mathcal{C}, \label{eq:charge}\\
+  q_k &\leq (\Bmax-\Bmin)\,z_k, & \forall k\in\mathcal{C}, \label{eq:link}\\
+  z_k &\leq y_k, & \forall k\in\mathcal{C}. \label{eq:zy}
+\end{align}
+La restricció \eqref{eq:link} només permet carregar energia si es fa parada de recàrrega ($z_k=1$), i \eqref{eq:zy} exigeix que aquesta parada es faci en una estació de la ruta. D'aquesta manera, el temps fix $\tau$ només es comptabilitza una vegada per cada estació on realment es carrega. A l'origen i a la destinació no hi ha recàrrega: $b_d^{\mathrm{out}}=b_d^{\mathrm{in}}$.
+
+\paragraph{Consum en conduir (arcs).} Quan el cotxe recorre un arc, perd l'energia que correspon a aquell trajecte. Com que només s'ha de complir si l'arc s'utilitza, es fa servir la tècnica \emph{big-$M$}. Per a cada arc $(i,j)\in A^{\mathrm{f}}$ es vincula l'energia a l'arribada amb la de sortida mitjançant restriccions \emph{big-$M$} que s'activen només si l'arc s'utilitza ($x_{ij}=1$):
+\begin{align}
+  b_j^{\mathrm{in}} &\leq b_i^{\mathrm{out}}-E_{ij}+M_{ij}\,(1-x_{ij}), \label{eq:bigM1}\\
+  b_j^{\mathrm{in}} &\geq b_i^{\mathrm{out}}-E_{ij}-M_{ij}\,(1-x_{ij}). \label{eq:bigM2}
+\end{align}
+Si $x_{ij}=1$, ambdues desigualtats donen la igualtat $b_j^{\mathrm{in}}=b_i^{\mathrm{out}}-E_{ij}$, és a dir, $B_j=B_i-E_{ij}$. Si $x_{ij}=0$, les restriccions queden relaxades gràcies a la constant $M_{ij}=\Bmax-\Bmin+E_{ij}$.
+
+\subsection{Límits de bateria (capacitat i reserva)}
+Finalment, en cap moment la bateria pot superar la seva capacitat ni baixar de la reserva de seguretat.
+\begin{align}
+  \Bmin &\leq b_i^{\mathrm{in}} \leq \Bmax, & \forall i\in V, \label{eq:lbin}\\
+  \Bmin &\leq b_i^{\mathrm{out}} \leq \Bmax, & \forall i\in V. \label{eq:lbout}
+\end{align}
+En particular, a la destinació $b_d^{\mathrm{in}}\geq\Bmin$, i en tota la ruta es compleix $B_j\geq\Bmin$.
+
+\subsection{No-negativitat i variables binàries}
+Per últim, es recorda quin tipus de valor pot prendre cada variable: les de decisió sí/no són binàries i les d'energia no poden ser negatives.
+\begin{equation}
+  x_{ij}\in\B,\quad y_k\in\B,\quad z_k\in\B,\quad q_k\geq 0,\quad b_i^{\mathrm{in}},b_i^{\mathrm{out}}\geq 0 .
+\end{equation}
+
+%--------------------------------------------------------------------
+\section{Formulació completa}
+%--------------------------------------------------------------------
+
+A continuació es presenta el model sencer: l'objectiu amb totes les restriccions de les seccions anteriors.
+
+\begin{equation*}
+\begin{aligned}
+\min\quad & J=\sum_{(i,j)\in A^{\mathrm{f}}} t_{ij}x_{ij}
+ +\sum_{k\in\mathcal{C}}\Bigl(\tfrac{60}{P_k}+\lambda p_k\Bigr)q_k+\tau\sum_{k\in\mathcal{C}}z_k\\[4pt]
+\text{s.a.}\quad
+& \sum_{j}x_{oj}=1,\quad \sum_{i}x_{id}=1 && \text{(origen i destinació)}\\
+& \sum_{i}x_{ik}=\sum_{j}x_{kj}=y_k && \forall k\in\mathcal{C}\ \text{(conservació del flux)}\\
+& u_i-u_j+n\,x_{ij}\leq n-1 && \forall i,j\in\mathcal{C}\ \text{(subcicles)}\\
+& b_o^{\mathrm{out}}=B_0 && \text{(energia inicial)}\\
+& b_k^{\mathrm{out}}=b_k^{\mathrm{in}}+q_k && \forall k\in\mathcal{C}\ \text{(recàrrega)}\\
+& q_k\leq(\Bmax-\Bmin)z_k,\quad z_k\leq y_k && \forall k\in\mathcal{C}\ \text{(parada de recàrrega)}\\
+& b_j^{\mathrm{in}}\leq b_i^{\mathrm{out}}-E_{ij}+M_{ij}(1-x_{ij}) && \forall (i,j)\in A^{\mathrm{f}}\\
+& b_j^{\mathrm{in}}\geq b_i^{\mathrm{out}}-E_{ij}-M_{ij}(1-x_{ij}) && \forall (i,j)\in A^{\mathrm{f}}\\
+& \Bmin\leq b_i^{\mathrm{in}},\,b_i^{\mathrm{out}}\leq\Bmax && \forall i\in V\\
+& x_{ij},y_k,z_k\in\B,\quad q_k\geq 0.
+\end{aligned}
+\end{equation*}
+
+\end{document}
