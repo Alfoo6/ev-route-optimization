@@ -9,5 +9,5 @@ data/raw/
 data/processed/*
 !data/processed/chargers_candidates.csv
 !data/processed/chargers.csv
-
+!data/processed/e_cars.csv
 results/
