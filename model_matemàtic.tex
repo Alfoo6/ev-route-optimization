@@ -35,6 +35,33 @@
 \tableofcontents
 \newpage
 
+\textbf{Abstract}---
+La planificació de rutes de llarga distància en vehicles elèctrics requereix decidir no només el trajecte per carretera, sinó també en quines estacions parar a recarregar i quanta energia subministrar a cada parada. Aquest treball presenta una formulació de programació lineal entera mixta (MILP) per optimitzar la ruta punt a punt d'un vehicle elèctric sobre un graf dirigit construït a partir de dades reals d'Open Charge Map i OSRM. El model incorpora recàrrega parcial contínua, restriccions de balanç energètic mitjançant desigualtats \emph{big-$M$}, límits de capacitat i reserva mínima de seguretat, així com restriccions d'eliminació de subcicles de tipus MTZ. La funció objectiu minimitza un compromís lineal entre el temps total de viatge ---incloent-hi conducció, temps fix de parada i temps efectiu de recàrrega--- i el cost econòmic de l'energia mitjançant un paràmetre de ponderació $\lambda$. Aquesta formulació permet analitzar de manera paramètrica com varia l'estratègia òptima de ruta i selecció de carregadors segons la preferència entre rapidesa i cost.
+
+\bigskip
+
+\noindent 
+\textbf{Keywords}--- EVRP, MILP, Compromís temps--cost, OSRM
+
+\bigskip
+
+
+\section{Revisió de Literatura}
+
+El problema de planificar rutes per a vehicles elèctrics tenint en compte la limitació d'autonomia i les parades de recàrrega s'emmarca dins de l'\emph{Electric Vehicle Routing Problem} (EVRP) i dels problemes de camí mínim amb restriccions energètiques. A diferència del vehicle de combustió, on el proveïment és ràpid i la xarxa d'estacions és densa, en el vehicle elèctric el temps de recàrrega i la distribució heterogènia de carregadors condicionen fortament la ruta òptima.
+
+En la literatura especialitzada s'observen diverses línies principals:
+\begin{itemize}[noitemsep]
+  \item \textbf{Recàrrega parcial i formulacions MILP:} S'ha demostrat que permetre recàrregues parcials (en lloc d'imposar la càrrega completa) millora l'eficiència temporal i econòmica. Les formulacions de programació lineal entera mixta (MILP) solen modelar l'evolució de l'energia al llarg del graf mitjançant variables d'estat, restriccions de tipus \emph{big-$M$} associades a l'activació dels arcs i formulacions d'eliminació de subcicles com les de tipus MTZ per a instàncies moderades.
+  \item \textbf{Funcions objectiu i compromís temps--cost:} Tot i que molts estudis minimitzen exclusivament la distància, el temps total o el cost energètic, l'anàlisi del compromís entre temps de viatge i cost de recàrrega permet estudiar com canvia la tria d'estacions (carregadors ràpids i més cars davant d'opcions més econòmiques) segons la sensibilitat de l'usuari.
+  \item \textbf{Hipòtesis de càrrega i consum:} Els models més detallats incorporen corbes de càrrega no lineals (sovint linealitzades a trams), pendents topogràfics, variabilitat del trànsit o disponibilitat dinàmica dels punts de càrrega. En canvi, les formulacions de referència i primeres versions solen adoptar hipòtesis simplificadores ---com el consum proporcional a la distància, la potència de càrrega constant limitada pel vehicle o l'estació i l'eficiència unitària--- per mantenir el model lineal i tractable.
+  \item \textbf{Integració de dades geoespacials obertes:} En aplicacions pràctiques i acadèmiques, la combinació de bases de dades obertes de carregadors (com Open Charge Map) o eines com ERVPGen (extraient grafs d'OpenStreetMap) amb motors d'enrutament per carretera (com OSRM) és una via habitual per construir grafs realistes de distàncies i temps de conducció.
+\end{itemize}
+
+Aquest treball se situa en aquest marc: adapta una formulació MILP amb recàrrega parcial, restriccions \emph{big-$M$} i control de subcicles MTZ a un trajecte interurbà amb dades d'Open Charge Map i OSRM, incorporant un paràmetre explícit $\lambda$ per avaluar el compromís entre temps i cost de recàrrega.
+
+
+
 %--------------------------------------------------------------------
 \section{Definició de l'objectiu}
 %--------------------------------------------------------------------
@@ -49,7 +76,7 @@ Donats un origen $o$ i una destinació $d$, es vol determinar el recorregut d'un
   \item minimitza un compromís entre \textbf{temps total de viatge} i \textbf{cost econòmic} de la recàrrega.
 \end{itemize}
 
-A diferència d'un navegador convencional, no n'hi ha prou amb el camí més curt o ràpid; hem de tindre en compte que l'energia es va consumint i que haurem reposar tent en compte temps i diners.
+A diferència d'un navegador convencional, no n'hi ha prou amb el camí més curt o ràpid; hem de tindre en compte que l'energia es va consumint i que haurem de reposar tenint en compte temps i diners.
 
 %--------------------------------------------------------------------
 \section{Conjunts i graf}
