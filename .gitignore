@@ -11,3 +11,5 @@ data/processed/*
 !data/processed/chargers.csv
 !data/processed/e_cars.csv
 results/
+
+model_matemàtic.*
