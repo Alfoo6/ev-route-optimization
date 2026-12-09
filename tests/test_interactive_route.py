@@ -70,6 +70,59 @@ class InteractiveRouteTests(unittest.TestCase):
                     (2.1734, 41.3851), (-3.7038, 40.4168),
                 ))
 
+    def test_validates_battery_percentages_and_computes_metrics_and_itinerary(self):
+        params = interactive.validate_battery_parameters(80, 150, 75, 25, reserve_kwh=6)
+        self.assertAlmostEqual(params["initial_kwh"], 60.0)
+        self.assertAlmostEqual(params["destination_min_kwh"], 20.0)
+
+        with self.assertRaises(ValueError):
+            interactive.validate_battery_parameters(80, 150, 5, 20, reserve_kwh=6)
+
+        result = {
+            "feasible": True,
+            "config": {"capacity_kwh": 80.0, "initial_kwh": 60.0},
+            "route": ["origin", "poi:1", "destination"],
+            "visits": [
+                {"node_id": "origin", "name": "Barcelona", "arrival_energy_kwh": 60.0, "departure_energy_kwh": 60.0},
+                {"node_id": "poi:1", "name": "Carregador A", "arrival_energy_kwh": 12.0, "departure_energy_kwh": 52.0},
+                {"node_id": "destination", "name": "Madrid", "arrival_energy_kwh": 20.0, "departure_energy_kwh": 20.0},
+            ],
+            "stops": [{
+                "node_id": "poi:1",
+                "name": "Carregador A",
+                "charged_kwh": 40.0,
+                "effective_power_kw": 100.0,
+                "price_eur_kwh": 0.45,
+                "charging_minutes": 24.0,
+                "fixed_minutes": 5.0,
+                "cost_eur": 18.0,
+            }],
+            "distance_km": 620.0,
+            "driving_minutes": 360.0,
+            "charging_minutes": 24.0,
+            "fixed_stop_minutes": 5.0,
+            "total_minutes": 389.0,
+            "cost_eur": 18.0,
+            "consumed_kwh": 80.0,
+            "charged_kwh": 40.0,
+            "final_energy_kwh": 20.0,
+            "objective_min": 389.0,
+            "computation_seconds": 0.12,
+            "validation": {"minimum_energy_kwh": 12.0},
+        }
+        metrics = interactive.compute_route_metrics(
+            result, {"base_route_distance_km": 610.0, "base_route_duration_min": 350.0}
+        )
+        self.assertAlmostEqual(metrics["detour_km"], 10.0)
+        self.assertAlmostEqual(metrics["final_pct"], 25.0)
+        self.assertAlmostEqual(metrics["avg_eur_per_kwh"], 0.45)
+
+        rows = interactive.build_itinerary_rows(result)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[1]["role"], "Recàrrega")
+        self.assertEqual(rows[1]["cost"], "18.00 €")
+        self.assertIn("6 h 29 min", interactive.result_description("MILP", result))
+
 
 if __name__ == "__main__":
     unittest.main()

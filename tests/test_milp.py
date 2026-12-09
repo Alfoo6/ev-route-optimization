@@ -163,6 +163,27 @@ class MilpTests(unittest.TestCase):
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             self.assertEqual(run_cli(["--case", "synthetic", "--lambdas", "-1"]), 1)
 
+    def test_destination_min_kwh_matches_rcsp_and_validates_bounds(self):
+        """La bateria mínima d'arribada força més recàrrega i rebutja límits invàlids."""
+        nodes, arcs, config = chain(initial=10, first=5, second=3)
+        cfg_high_arrival = replace(config, destination_min_kwh=12.0)
+        milp_result = solve_milp(nodes, arcs, "O", "D", cfg_high_arrival)
+        rcsp_result = solve_rcsp(nodes, arcs, "O", "D", cfg_high_arrival)
+
+        self.assertTrue(milp_result["feasible"])
+        self.assertTrue(rcsp_result["feasible"])
+        self.assertAlmostEqual(milp_result["final_energy_kwh"], 12.0, places=6)
+        self.assertAlmostEqual(milp_result["charged_kwh"], 10.0, places=6)
+        self.assertAlmostEqual(milp_result["objective_min"], rcsp_result["objective_min"], places=6)
+        self.assertEqual(milp_result["validation"]["destination_minimum_kwh"], 12.0)
+
+        for bad_min in (1.0, 21.0, float("nan"), True):
+            with self.subTest(bad_min=bad_min), self.assertRaises(ValueError):
+                solve_milp(nodes, arcs, "O", "D", replace(config, destination_min_kwh=bad_min))
+
+        infeasible_trivial = solve_milp(nodes, arcs, "O", "O", replace(config, destination_min_kwh=12.0))
+        self.assertFalse(infeasible_trivial["feasible"])
+
 
 if __name__ == "__main__":
     unittest.main()

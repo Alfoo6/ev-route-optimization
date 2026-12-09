@@ -26,6 +26,12 @@ def _validate_config(config):
             raise ValueError(f"Paràmetre no finit o negatiu: {name}.")
     if not (config.reserve_kwh <= config.initial_kwh <= config.capacity_kwh) or config.capacity_kwh <= config.reserve_kwh:
         raise ValueError("Cal reserva <= energia inicial <= capacitat, i capacitat > reserva.")
+    if config.destination_min_kwh is not None:
+        dest_min = config.destination_min_kwh
+        if isinstance(dest_min, bool) or not isinstance(dest_min, (int, float)) or not math.isfinite(dest_min):
+            raise ValueError("Paràmetre no finit o invàlid: destination_min_kwh.")
+        if not (config.reserve_kwh <= dest_min <= config.capacity_kwh):
+            raise ValueError("La bateria mínima d'arribada ha d'estar entre la reserva i la capacitat.")
     if config.vehicle_max_dc_kw <= 0:
         raise ValueError("La potència màxima del vehicle ha de ser positiva.")
 
@@ -52,6 +58,7 @@ def _selected_metadata(selected):
 def _trivial_result(mapping, origin, config, selected, started):
     node = mapping[origin]
     energy = config.initial_kwh
+    destination_min = config.destination_min_kwh if config.destination_min_kwh is not None else config.reserve_kwh
     return {"feasible": True, "config": asdict(config), "optimization_model": "exact MILP (scipy.optimize.milp, HiGHS)",
             "solver_status": "trivial", "mip_gap": 0.0, "mip_node_count": 0, "route": [origin],
             "visits": [{"node_id": origin, "name": node.name, "poi_id": node.poi_id,
@@ -61,7 +68,8 @@ def _trivial_result(mapping, origin, config, selected, started):
             "final_energy_kwh": energy, "charged_kwh": 0.0, "consumed_kwh": 0.0,
             "selected_station_options": _selected_metadata(selected),
             "validation": {"passed": True, "continuous_replay": True, "minimum_energy_kwh": energy,
-                           "maximum_energy_kwh": energy, "energy_balance_error_kwh": 0.0},
+                           "maximum_energy_kwh": energy, "destination_minimum_kwh": destination_min,
+                           "energy_balance_error_kwh": 0.0},
             "computation_seconds": time.perf_counter() - started}
 
 
@@ -148,6 +156,9 @@ def _replay(mapping, path, charges, selected, origin, destination, config):
         raise RuntimeError("Balanç energètic inconsistent.")
     if minimum < config.reserve_kwh - TOLERANCE or maximum > config.capacity_kwh + TOLERANCE:
         raise RuntimeError("La reproducció contínua vulnera reserva o capacitat.")
+    destination_min = config.destination_min_kwh if config.destination_min_kwh is not None else config.reserve_kwh
+    if energy < destination_min - TOLERANCE:
+        raise RuntimeError("La bateria final és inferior al mínim d'arribada.")
     total = driving + charging + fixed
     return {"route": [v["node_id"] for v in visits], "visits": visits, "stops": stops,
             "distance_km": distance, "driving_minutes": driving, "charging_minutes": charging,
@@ -155,7 +166,8 @@ def _replay(mapping, path, charges, selected, origin, destination, config):
             "objective_min": total + config.lambda_min_eur * cost, "final_energy_kwh": energy,
             "charged_kwh": charged, "consumed_kwh": consumed,
             "validation": {"passed": True, "continuous_replay": True, "minimum_energy_kwh": minimum,
-                           "maximum_energy_kwh": maximum, "energy_balance_error_kwh": residual}}
+                           "maximum_energy_kwh": maximum, "destination_minimum_kwh": destination_min,
+                           "energy_balance_error_kwh": residual}}
 
 
 def solve_milp(nodes, arcs, origin, destination, config):
@@ -169,7 +181,17 @@ def solve_milp(nodes, arcs, origin, destination, config):
     candidates = [node.node_id for node in nodes
                   if node.node_id not in (origin, destination) and len(node.options) > 0]
     selected = {k: _select_option(mapping[k].options, config) for k in candidates}
+    destination_min = config.destination_min_kwh if config.destination_min_kwh is not None else config.reserve_kwh
     if origin == destination:
+        if config.initial_kwh < destination_min - TOLERANCE:
+            return {"feasible": False, "config": asdict(config), "solver_status": "infeasible",
+                    "mip_node_count": None,
+                    "diagnosis": {"message": "L'energia inicial és inferior al mínim d'arribada.",
+                                  "candidate_stations": len(candidates), "feasible_arcs": 0,
+                                  "nodes_reached": [origin], "destination_reachable": True,
+                                  "arcs_exceeding_usable_capacity": 0,
+                                  "check": ["Energia inicial i bateria mínima d'arribada."]},
+                    "computation_seconds": time.perf_counter() - started}
         return _trivial_result(mapping, origin, config, selected, started)
 
     n = len(candidates)
@@ -222,7 +244,8 @@ def solve_milp(nodes, arcs, origin, destination, config):
         upper[iq(c)] = usable
         lower[iu(c)], upper[iu(c)] = 1, n
     for v in range(nv):
-        lower[ib_in(v)] = lower[ib_out(v)] = config.reserve_kwh
+        lb = destination_min if v == 1 else config.reserve_kwh
+        lower[ib_in(v)] = lower[ib_out(v)] = lb
         upper[ib_in(v)] = upper[ib_out(v)] = config.capacity_kwh
 
     rows, row_lb, row_ub = [], [], []

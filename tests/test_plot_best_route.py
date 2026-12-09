@@ -81,6 +81,13 @@ class PlotBestRouteTests(unittest.TestCase):
             self.assertTrue(output.is_file())
             self.assertEqual(output.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
+    def test_coordinate_axis_formatters_use_catalan_hemispheres(self):
+        self.assertEqual(plotter.format_longitude(-8), "8° O")
+        self.assertEqual(plotter.format_longitude(0), "0°")
+        self.assertEqual(plotter.format_longitude(2.5), "2.5° E")
+        self.assertEqual(plotter.format_latitude(41.5), "41.5° N")
+        self.assertEqual(plotter.format_latitude(-12), "12° S")
+
 
 if __name__ == "__main__":
     unittest.main()

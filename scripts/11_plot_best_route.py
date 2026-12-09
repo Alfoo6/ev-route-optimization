@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon
+from matplotlib.ticker import FuncFormatter, MaxNLocator
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -143,11 +144,30 @@ def fetch_route_geometries(route, nodes, cache_dir, *, base_url, timeout, offlin
     return geometries, client.requests
 
 
+def format_longitude(value, _pos=None):
+    """Formata la longitud en graus amb hemisferi en català (O / E)."""
+    rounded = round(float(value), 4)
+    if abs(rounded) < 1e-9:
+        return "0°"
+    hemisphere = "O" if rounded < 0 else "E"
+    return f"{abs(rounded):g}° {hemisphere}"
+
+
+def format_latitude(value, _pos=None):
+    """Formata la latitud en graus amb hemisferi en català (N / S)."""
+    rounded = round(float(value), 4)
+    if abs(rounded) < 1e-9:
+        return "0°"
+    hemisphere = "N" if rounded > 0 else "S"
+    return f"{abs(rounded):g}° {hemisphere}"
+
+
 def plot_route(regions, result, nodes, route_geometries, output_path, *, show=False):
     route = result["route"]
     visits = {visit["node_id"]: visit for visit in result.get("visits", [])}
     stops = {stop["node_id"]: stop for stop in result.get("stops", [])}
     figure, axis = plt.subplots(figsize=(11, 9))
+    axis.set_facecolor("#eef4f8")
 
     min_lon, min_lat = float("inf"), float("inf")
     max_lon, max_lat = float("-inf"), float("-inf")
@@ -199,14 +219,22 @@ def plot_route(regions, result, nodes, route_geometries, output_path, *, show=Fa
     title = "Ruta òptima del vehicle elèctric"
     if lambda_value is not None:
         title += f"  (λ = {lambda_value:g} min/€)"
-    axis.set_title(title, fontsize=14, pad=14)
-    axis.set_xlabel("Longitud")
-    axis.set_ylabel("Latitud")
+    axis.set_title(title, fontsize=14, fontweight="bold", color="#1e293b", pad=14)
+    axis.set_xlabel("Longitud", fontsize=9.5, color="#334155", labelpad=8)
+    axis.set_ylabel("Latitud", fontsize=9.5, color="#334155", labelpad=8)
     axis.set_xlim(min_lon - 0.3, max_lon + 0.3)
     axis.set_ylim(min_lat - 0.2, max_lat + 0.2)
     middle_latitude = (min_lat + max_lat) / 2
     axis.set_aspect(1 / math.cos(math.radians(middle_latitude)))
-    axis.grid(color="#cccccc", linewidth=0.4, alpha=0.6, zorder=0)
+    axis.xaxis.set_major_locator(MaxNLocator(nbins=6, steps=[1, 2, 5, 10]))
+    axis.yaxis.set_major_locator(MaxNLocator(nbins=6, steps=[1, 2, 5, 10]))
+    axis.xaxis.set_major_formatter(FuncFormatter(format_longitude))
+    axis.yaxis.set_major_formatter(FuncFormatter(format_latitude))
+    axis.tick_params(axis="both", colors="#475569", labelsize=9, length=4, width=0.8, pad=5)
+    for spine in axis.spines.values():
+        spine.set_color("#b8c0c8")
+        spine.set_linewidth(0.8)
+    axis.grid(color="#cbd5e1", linestyle="--", linewidth=0.55, alpha=0.8, zorder=0)
 
     handles = [
         Line2D([0], [0], color="#087eaf", linewidth=2.5, label="Tram per carretera (OSRM)"),
