@@ -31,8 +31,9 @@ python -B scripts/13_interactive_route.py
 3. Ajusta **λ** i prem **Calcular RCSP i MILP**.
 
 Mostra primer l'RCSP i després el MILP, amb mapa, perfil de bateria, itinerari,
-temps, cost i comparativa. Permet afegir ciutats i vehicles manuals, desats a
-`data/processed/custom_cities.csv` i `data/processed/custom_e_cars.csv`.
+temps, cost i comparativa. Les ciutats disponibles es carreguen de
+`data/processed/cities.csv`; també permet afegir vehicles manuals, desats a
+`data/processed/custom_e_cars.csv`.
 
 **Les dades ja són al repositori; no cal cap clau API.** Cal Internet per obtenir
 rutes OSRM i límits GISCO quan falten a la memòria cau. Cada execució es desa a

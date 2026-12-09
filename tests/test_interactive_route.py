@@ -17,6 +17,14 @@ spec.loader.exec_module(interactive)
 
 
 class InteractiveRouteTests(unittest.TestCase):
+    def test_city_catalog_loads_all_cities_from_csv(self):
+        cities = interactive.load_city_coordinates({}, ROOT / "data/processed/cities.csv")
+
+        self.assertEqual(len(cities), 23)
+        self.assertEqual(cities["Barcelona"], (2.1734, 41.3851))
+        self.assertEqual(cities["Madrid"], (-3.7038, 40.4168))
+        self.assertEqual(cities["Mataró"], (2.4445, 41.5381))
+
     def test_validates_city_pair_and_lambda(self):
         origin, destination, weight = interactive.validate_selection("Barcelona", "Madrid", 7.5)
 

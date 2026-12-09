@@ -23,7 +23,7 @@ from PIL import Image, ImageTk
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from ev_route.cities import add_custom_city, load_city_coordinates
+from ev_route.cities import load_city_coordinates
 from ev_route.milp import solve_milp
 from ev_route.osrm import write_json
 from ev_route.rcsp import Config, solve as solve_rcsp
@@ -36,31 +36,6 @@ from ev_route.vehicles import (
     vehicle_key,
 )
 
-CITY_COORDINATES = {
-    "A Coruña": (-8.4115, 43.3623),
-    "Alicante": (-0.4907, 38.3452),
-    "Barcelona": (2.1734, 41.3851),
-    "Bilbao": (-2.9350, 43.2630),
-    "Cádiz": (-6.2886, 36.5271),
-    "Córdoba": (-4.7794, 37.8882),
-    "Granada": (-3.5986, 37.1773),
-    "Madrid": (-3.7038, 40.4168),
-    "Málaga": (-4.4214, 36.7213),
-    "Murcia": (-1.1307, 37.9922),
-    "Oviedo": (-5.8494, 43.3614),
-    "Pamplona": (-1.6440, 42.8125),
-    "Salamanca": (-5.6635, 40.9701),
-    "San Sebastián": (-1.9812, 43.3183),
-    "Santander": (-3.8100, 43.4623),
-    "Santiago de Compostela": (-8.5448, 42.8782),
-    "Sevilla": (-5.9845, 37.3891),
-    "Tarragona": (1.2445, 41.1189),
-    "Valencia": (-0.3763, 39.4699),
-    "Valladolid": (-4.7245, 41.6523),
-    "Vigo": (-8.7207, 42.2406),
-    "Zaragoza": (-0.8891, 41.6488),
-}
-
 DEFAULT_MAX_CANDIDATES = 18
 DEFAULT_CORRIDOR_KM = 20
 DEFAULT_RESERVE_KWH = 6
@@ -68,7 +43,7 @@ DEFAULT_RESERVE_PCT = 5
 DEFAULT_STOP_MINUTES = 5
 CATALOG_VEHICLES_REL = Path("data/processed/e_cars.csv")
 CUSTOM_VEHICLES_REL = Path("data/processed/custom_e_cars.csv")
-CUSTOM_CITIES_REL = Path("data/processed/custom_cities.csv")
+CITIES_REL = Path("data/processed/cities.csv")
 
 
 def load_plotter():
@@ -85,7 +60,7 @@ plotter = load_plotter()
 
 
 def validate_selection(origin_name, destination_name, lambda_value, cities=None):
-    city_map = cities if cities is not None else CITY_COORDINATES
+    city_map = cities if cities is not None else load_city_coordinates({}, ROOT / CITIES_REL)
     if origin_name not in city_map or destination_name not in city_map:
         raise ValueError("Selecciona dues ciutats de la llista.")
     if origin_name == destination_name:
@@ -560,68 +535,25 @@ class AddVehicleDialog(tk.Toplevel):
         self.destroy()
 
 
-class AddCityDialog(tk.Toplevel):
-    """Diàleg modal per afegir una ciutat personalitzada i desar-la a custom_cities.csv."""
-
-    def __init__(self, parent, custom_cities_path, base_cities, on_created):
+class ScrollableFrame(ttk.Frame):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.custom_cities_path = custom_cities_path
-        self.base_cities = base_cities
-        self.on_created = on_created
+        self.canvas = tk.Canvas(self, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
 
-        self.title("Afegir ciutat personalitzada")
-        self.resizable(False, False)
-        self.transient(parent)
-        self.grab_set()
-
-        frame = ttk.Frame(self, padding=14)
-        frame.pack(fill="both", expand=True)
-
-        self.name_var = tk.StringVar()
-        self.lat_var = tk.StringVar()
-        self.lon_var = tk.StringVar()
-
-        rows = [
-            ("Nom de la ciutat *", self.name_var),
-            ("Latitud * (ex: 41.5433)", self.lat_var),
-            ("Longitud * (ex: 2.1094)", self.lon_var),
-        ]
-        for idx, (label, var) in enumerate(rows):
-            ttk.Label(frame, text=label).grid(row=idx, column=0, sticky="w", padx=(0, 12), pady=4)
-            entry = ttk.Entry(frame, textvariable=var, width=26)
-            entry.grid(row=idx, column=1, sticky="ew", pady=4)
-            if idx == 0:
-                entry.focus_set()
-
-        note = ttk.Label(
-            frame,
-            text=f"Es desarà a {CUSTOM_CITIES_REL.as_posix()}.",
-            foreground="#475569",
+        self.content = ttk.Frame(self.canvas)
+        self.content_window = self.canvas.create_window((0, 0), window=self.content, anchor="nw")
+        self.content.bind(
+            "<Configure>",
+            lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
         )
-        note.grid(row=len(rows), column=0, columnspan=2, sticky="w", pady=(8, 10))
-
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="e")
-        ttk.Button(buttons, text="Cancel·lar", command=self.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(buttons, text="Desar ciutat", command=self.save).pack(side="right")
-
-        self.bind("<Return>", lambda _event: self.save())
-        self.bind("<Escape>", lambda _event: self.destroy())
-
-    def save(self):
-        try:
-            name, coords = add_custom_city(
-                self.custom_cities_path,
-                name=self.name_var.get(),
-                latitude=self.lat_var.get(),
-                longitude=self.lon_var.get(),
-                base_cities=self.base_cities,
-            )
-        except ValueError as error:
-            messagebox.showerror("Dades de la ciutat no vàlides", str(error), parent=self)
-            return
-        self.on_created(name, coords)
-        self.destroy()
+        self.canvas.bind(
+            "<Configure>",
+            lambda event: self.canvas.itemconfigure(self.content_window, width=event.width),
+        )
 
 
 class InteractiveRouteApp:
@@ -631,7 +563,7 @@ class InteractiveRouteApp:
         self.busy = False
         self.catalog_path = ROOT / CATALOG_VEHICLES_REL
         self.custom_path = ROOT / CUSTOM_VEHICLES_REL
-        self.custom_cities_path = ROOT / CUSTOM_CITIES_REL
+        self.city_catalog_path = ROOT / CITIES_REL
         self.cities = {}
         self.all_vehicles = []
         self.filtered_vehicles = []
@@ -648,7 +580,8 @@ class InteractiveRouteApp:
         controls.pack(fill="x", padx=10, pady=(8, 4))
         controls.columnconfigure(0, weight=1)
         controls.columnconfigure(2, weight=1)
-        controls.columnconfigure(4, weight=2)
+        controls.columnconfigure(3, weight=2)
+        controls.columnconfigure(4, weight=1)
 
         self.origin_var = tk.StringVar(value="Barcelona")
         self.destination_var = tk.StringVar(value="Madrid")
@@ -664,7 +597,7 @@ class InteractiveRouteApp:
         self.start_kwh_var = tk.StringVar()
         self.end_kwh_var = tk.StringVar()
 
-        # Fila 0-1: Origen, Botó invertir, Destinació, + Ciutat, Lambda, Botó calcular
+        # Fila 0-1: Origen, Botó invertir, Destinació, Lambda, Botó calcular
         ttk.Label(controls, text="Origen").grid(row=0, column=0, sticky="w", padx=4)
         self.origin_box = ttk.Combobox(controls, textvariable=self.origin_var, state="readonly", width=22)
         self.origin_box.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
@@ -676,18 +609,15 @@ class InteractiveRouteApp:
         self.destination_box = ttk.Combobox(controls, textvariable=self.destination_var, state="readonly", width=22)
         self.destination_box.grid(row=1, column=2, sticky="ew", padx=4, pady=(0, 6))
 
-        self.add_city_button = ttk.Button(controls, text="+ Ciutat...", command=self.open_add_city_dialog)
-        self.add_city_button.grid(row=1, column=3, sticky="ew", padx=4, pady=(0, 6))
-
         self.lambda_scale = tk.Scale(
             controls, label="Lambda (min/€)", variable=self.lambda_var,
             from_=0, to=20, resolution=0.5, orient="horizontal",
             length=260, showvalue=True,
         )
-        self.lambda_scale.grid(row=0, column=4, rowspan=2, sticky="ew", padx=8, pady=(0, 6))
+        self.lambda_scale.grid(row=0, column=3, rowspan=2, sticky="ew", padx=8, pady=(0, 6))
 
         self.run_button = ttk.Button(controls, text="Calcular RCSP i MILP", command=self.start)
-        self.run_button.grid(row=1, column=5, sticky="ew", padx=4, pady=(0, 6))
+        self.run_button.grid(row=1, column=4, sticky="ew", padx=4, pady=(0, 6))
 
         # Fila 2-3: Filtre de vehicle, Selector de vehicle, Afegir cotxe
         ttk.Label(controls, text="Cercar vehicle (marca, model o any)").grid(row=2, column=0, sticky="w", padx=4)
@@ -695,19 +625,19 @@ class InteractiveRouteApp:
         self.vehicle_filter_entry.grid(row=3, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 6))
         self.vehicle_filter_var.trace_add("write", lambda *_args: self.apply_vehicle_filter())
 
-        ttk.Label(controls, text="Vehicle elèctric").grid(row=2, column=2, columnspan=3, sticky="w", padx=4)
+        ttk.Label(controls, text="Vehicle elèctric").grid(row=2, column=2, columnspan=2, sticky="w", padx=4)
         self.vehicle_box = ttk.Combobox(controls, textvariable=self.vehicle_label_var, state="readonly", width=48)
-        self.vehicle_box.grid(row=3, column=2, columnspan=3, sticky="ew", padx=4, pady=(0, 6))
+        self.vehicle_box.grid(row=3, column=2, columnspan=2, sticky="ew", padx=4, pady=(0, 6))
         self.vehicle_box.bind("<<ComboboxSelected>>", lambda _event: self.on_vehicle_selected())
 
         self.add_vehicle_button = ttk.Button(
             controls, text="+ Afegir cotxe manual...", command=self.open_add_vehicle_dialog
         )
-        self.add_vehicle_button.grid(row=3, column=5, sticky="ew", padx=4, pady=(0, 6))
+        self.add_vehicle_button.grid(row=3, column=4, sticky="ew", padx=4, pady=(0, 6))
 
         # Fila 4: Paràmetres del vehicle, reserva i percentatges de bateria (fins al 5%)
         battery_frame = ttk.Frame(controls)
-        battery_frame.grid(row=4, column=0, columnspan=6, sticky="ew", padx=4, pady=(2, 0))
+        battery_frame.grid(row=4, column=0, columnspan=5, sticky="ew", padx=4, pady=(2, 0))
         for col in (7, 10):
             battery_frame.columnconfigure(col, weight=1)
 
@@ -745,7 +675,7 @@ class InteractiveRouteApp:
         ttk.Label(battery_frame, textvariable=self.end_kwh_var, width=21).grid(row=0, column=11, sticky="w")
 
         self.vehicle_info_label = ttk.Label(controls, textvariable=self.vehicle_info_var, foreground="#334155")
-        self.vehicle_info_label.grid(row=5, column=0, columnspan=6, sticky="w", padx=4, pady=(6, 0))
+        self.vehicle_info_label.grid(row=5, column=0, columnspan=5, sticky="w", padx=4, pady=(6, 0))
 
         self.status_var = tk.StringVar(value="Selecciona origen, destinació, vehicle i bateria.")
         self.status_label = ttk.Label(root, textvariable=self.status_var, padding=(12, 2))
@@ -764,8 +694,12 @@ class InteractiveRouteApp:
         self.profile_labels = {}
 
         for model_name in ("RCSP", "MILP"):
-            frame = ttk.Frame(self.notebook, padding=8)
-            self.notebook.add(frame, text=model_name)
+            tab = ttk.Frame(self.notebook)
+            self.notebook.add(tab, text=model_name)
+            scrollable = ScrollableFrame(tab)
+            scrollable.pack(fill="both", expand=True)
+            frame = ttk.Frame(scrollable.content, padding=8)
+            frame.pack(fill="both", expand=True)
 
             # 1. PRIMER: Mapa de ruta a l'esquerra + Gràfic de perfil de bateria a la dreta
             visuals = ttk.Frame(frame)
@@ -845,7 +779,7 @@ class InteractiveRouteApp:
             tree.pack(side="left", fill="both", expand=True)
             scroll.pack(side="right", fill="y")
 
-            self.tabs[model_name] = frame
+            self.tabs[model_name] = tab
             self.image_labels[model_name] = map_label
             self.profile_labels[model_name] = profile_label
             self.itinerary_trees[model_name] = tree
@@ -855,9 +789,13 @@ class InteractiveRouteApp:
             self.itinerary_counts[model_name] = 0
 
         # 3a pestanya: Comparativa RCSP vs MILP
-        comp_frame = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(comp_frame, text="Comparativa RCSP vs MILP")
-        self.tabs["Comparativa"] = comp_frame
+        comp_tab = ttk.Frame(self.notebook)
+        self.notebook.add(comp_tab, text="Comparativa RCSP vs MILP")
+        comp_scrollable = ScrollableFrame(comp_tab)
+        comp_scrollable.pack(fill="both", expand=True)
+        comp_frame = ttk.Frame(comp_scrollable.content, padding=10)
+        comp_frame.pack(fill="both", expand=True)
+        self.tabs["Comparativa"] = comp_tab
 
         summary_card = ttk.LabelFrame(comp_frame, text="Resum comparatiu", padding=10)
         summary_card.pack(fill="x", pady=(0, 10))
@@ -888,18 +826,14 @@ class InteractiveRouteApp:
         self.reload_cities()
         self.reload_vehicles(select_key=DEFAULT_VEHICLE_KEY)
 
-    def reload_cities(self, select_origin=None, select_destination=None):
-        self.cities = load_city_coordinates(CITY_COORDINATES, self.custom_cities_path)
+    def reload_cities(self):
+        self.cities = load_city_coordinates({}, self.city_catalog_path)
         names = tuple(self.cities.keys())
         self.origin_box.configure(values=names)
         self.destination_box.configure(values=names)
-        if select_origin and select_origin in self.cities:
-            self.origin_var.set(select_origin)
-        elif self.origin_var.get() not in self.cities and names:
+        if self.origin_var.get() not in self.cities and names:
             self.origin_var.set(names[0])
-        if select_destination and select_destination in self.cities:
-            self.destination_var.set(select_destination)
-        elif self.destination_var.get() not in self.cities and len(names) > 1:
+        if self.destination_var.get() not in self.cities and len(names) > 1:
             self.destination_var.set(names[1])
 
     def swap_origin_destination(self):
@@ -908,14 +842,6 @@ class InteractiveRouteApp:
         self.origin_var.set(destination)
         self.destination_var.set(origin)
         self.status_var.set(f"Origen i destinació invertits: {destination} → {origin}.")
-
-    def open_add_city_dialog(self):
-        def handle_created(name, _coords):
-            self.reload_cities()
-            self.destination_var.set(name)
-            self.status_var.set(f"Ciutat afegida a {CUSTOM_CITIES_REL.as_posix()} i seleccionada com a destinació: {name}.")
-
-        AddCityDialog(self.root, self.custom_cities_path, CITY_COORDINATES, handle_created)
 
     def toggle_itinerary(self, model_name):
         visible = not self.itinerary_visible[model_name]
@@ -1039,7 +965,6 @@ class InteractiveRouteApp:
         self.origin_box.configure(state=readonly_state)
         self.destination_box.configure(state=readonly_state)
         self.swap_button.configure(state=state)
-        self.add_city_button.configure(state=state)
         self.lambda_scale.configure(state=state)
         self.vehicle_filter_entry.configure(state=state)
         self.vehicle_box.configure(state=readonly_state)
