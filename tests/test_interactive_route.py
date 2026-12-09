@@ -75,6 +75,11 @@ class InteractiveRouteTests(unittest.TestCase):
         self.assertAlmostEqual(params["initial_kwh"], 60.0)
         self.assertAlmostEqual(params["destination_min_kwh"], 20.0)
 
+        low_car = interactive.validate_battery_parameters(36, 45, 5, 5, reserve_pct=5)
+        self.assertAlmostEqual(low_car["reserve_kwh"], 1.8)
+        self.assertAlmostEqual(low_car["initial_kwh"], 1.8)
+        self.assertAlmostEqual(low_car["destination_min_kwh"], 1.8)
+
         with self.assertRaises(ValueError):
             interactive.validate_battery_parameters(80, 150, 5, 20, reserve_kwh=6)
 
@@ -122,6 +127,15 @@ class InteractiveRouteTests(unittest.TestCase):
         self.assertEqual(rows[1]["role"], "Recàrrega")
         self.assertEqual(rows[1]["cost"], "18.00 €")
         self.assertIn("6 h 29 min", interactive.result_description("MILP", result))
+
+        milp_better = dict(result, total_minutes=385.0, cost_eur=17.5, objective_min=385.0)
+        summary, comp_rows = interactive.build_comparison_data(result, milp_better)
+        self.assertIn("Coincideixen", summary)
+        self.assertTrue(any(r[0] == "Temps total" and r[3] == "+4.0 min" for r in comp_rows))
+
+        infeasible = {"feasible": False, "computation_seconds": 0.01}
+        asym_summary, _ = interactive.build_comparison_data(infeasible, milp_better)
+        self.assertIn("MILP ha trobat ruta factible", asym_summary)
 
 
 if __name__ == "__main__":

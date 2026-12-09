@@ -23,6 +23,7 @@ from PIL import Image, ImageTk
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from ev_route.cities import add_custom_city, load_city_coordinates
 from ev_route.milp import solve_milp
 from ev_route.osrm import write_json
 from ev_route.rcsp import Config, solve as solve_rcsp
@@ -63,9 +64,11 @@ CITY_COORDINATES = {
 DEFAULT_MAX_CANDIDATES = 18
 DEFAULT_CORRIDOR_KM = 20
 DEFAULT_RESERVE_KWH = 6
+DEFAULT_RESERVE_PCT = 5
 DEFAULT_STOP_MINUTES = 5
 CATALOG_VEHICLES_REL = Path("data/processed/e_cars.csv")
 CUSTOM_VEHICLES_REL = Path("data/processed/custom_e_cars.csv")
+CUSTOM_CITIES_REL = Path("data/processed/custom_cities.csv")
 
 
 def load_plotter():
@@ -81,8 +84,9 @@ def load_plotter():
 plotter = load_plotter()
 
 
-def validate_selection(origin_name, destination_name, lambda_value):
-    if origin_name not in CITY_COORDINATES or destination_name not in CITY_COORDINATES:
+def validate_selection(origin_name, destination_name, lambda_value, cities=None):
+    city_map = cities if cities is not None else CITY_COORDINATES
+    if origin_name not in city_map or destination_name not in city_map:
         raise ValueError("Selecciona dues ciutats de la llista.")
     if origin_name == destination_name:
         raise ValueError("L'origen i la destinació han de ser diferents.")
@@ -92,40 +96,57 @@ def validate_selection(origin_name, destination_name, lambda_value):
         raise ValueError("Lambda ha de ser un nombre finit i no negatiu.") from error
     if not math.isfinite(weight) or weight < 0:
         raise ValueError("Lambda ha de ser un nombre finit i no negatiu.")
-    return CITY_COORDINATES[origin_name], CITY_COORDINATES[destination_name], weight
+    return city_map[origin_name], city_map[destination_name], weight
 
 
-def validate_battery_parameters(capacity_kwh, max_dc_kw, start_pct, end_pct, reserve_kwh=DEFAULT_RESERVE_KWH):
-    """Valida capacitat, potència DC i percentatges de bateria de sortida i d'arribada."""
+def validate_battery_parameters(
+    capacity_kwh,
+    max_dc_kw,
+    start_pct,
+    end_pct,
+    *,
+    reserve_pct=DEFAULT_RESERVE_PCT,
+    reserve_kwh=None,
+):
+    """Valida capacitat, potència DC, reserva i percentatges de bateria de sortida i arribada."""
     try:
         capacity = float(str(capacity_kwh).replace(",", "."))
         dc_kw = float(str(max_dc_kw).replace(",", "."))
         initial_pct = float(start_pct)
         arrival_pct = float(end_pct)
+        res_pct = float(reserve_pct)
     except (TypeError, ValueError) as error:
-        raise ValueError("La capacitat, la potència DC i els percentatges han de ser numèrics.") from error
+        raise ValueError("La capacitat, la potència DC, la reserva i els percentatges han de ser numèrics.") from error
 
-    if not math.isfinite(capacity) or capacity <= reserve_kwh:
-        raise ValueError(f"La capacitat útil ha de ser superior a la reserva de seguretat ({reserve_kwh:g} kWh).")
+    if not math.isfinite(capacity) or capacity <= 0:
+        raise ValueError("La capacitat útil ha de ser un nombre positiu.")
     if not math.isfinite(dc_kw) or dc_kw <= 0:
         raise ValueError("La potència màxima DC ha de ser un nombre positiu.")
+    if not math.isfinite(res_pct) or not 0 <= res_pct < 100:
+        raise ValueError("La reserva ha d'estar entre 0% i 99%.")
     if not math.isfinite(initial_pct) or not 0 <= initial_pct <= 100:
         raise ValueError("El percentatge de sortida ha d'estar entre 0% i 100%.")
     if not math.isfinite(arrival_pct) or not 0 <= arrival_pct <= 100:
         raise ValueError("El percentatge mínim d'arribada ha d'estar entre 0% i 100%.")
 
+    effective_reserve = float(reserve_kwh) if reserve_kwh is not None else (capacity * res_pct / 100.0)
+    if not math.isfinite(effective_reserve) or effective_reserve < 0 or capacity <= effective_reserve:
+        raise ValueError(f"La capacitat útil ({capacity:.1f} kWh) ha de ser superior a la reserva ({effective_reserve:.1f} kWh).")
+
     initial_kwh = capacity * initial_pct / 100.0
-    if initial_kwh < reserve_kwh - 1e-9:
-        min_start_pct = reserve_kwh / capacity * 100.0
+    if initial_kwh < effective_reserve - 1e-9:
+        min_start_pct = effective_reserve / capacity * 100.0
         raise ValueError(
-            f"La bateria de sortida ({initial_kwh:.1f} kWh) és inferior a la reserva ({reserve_kwh:g} kWh). "
+            f"La bateria de sortida ({initial_kwh:.1f} kWh) és inferior a la reserva ({effective_reserve:.1f} kWh). "
             f"Cal sortir com a mínim amb un {min_start_pct:.1f}%."
         )
-    initial_kwh = min(capacity, max(float(reserve_kwh), initial_kwh))
-    destination_min_kwh = min(capacity, max(float(reserve_kwh), capacity * arrival_pct / 100.0))
+    initial_kwh = min(capacity, max(effective_reserve, initial_kwh))
+    destination_min_kwh = min(capacity, max(effective_reserve, capacity * arrival_pct / 100.0))
     return {
         "capacity_kwh": capacity,
         "max_dc_kw": dc_kw,
+        "reserve_pct": res_pct,
+        "reserve_kwh": effective_reserve,
         "start_pct": initial_pct,
         "end_pct": arrival_pct,
         "initial_kwh": initial_kwh,
@@ -314,6 +335,85 @@ def build_itinerary_rows(result, arcs_by_pair=None):
     return rows
 
 
+def build_comparison_data(rcsp_result, milp_result, metadata=None):
+    """Genera el resum i la taula comparativa RCSP vs MILP (diferència = RCSP - MILP)."""
+    rcsp_ok = bool(rcsp_result and rcsp_result.get("feasible"))
+    milp_ok = bool(milp_result and milp_result.get("feasible"))
+
+    if not rcsp_ok and not milp_ok:
+        summary = "Cap dels dos models (RCSP ni MILP) ha trobat una ruta factible amb aquesta configuració."
+        rows = [
+            ("Estat", "Infactible", "Infactible", "—"),
+            ("Temps de càlcul",
+             f"{rcsp_result.get('computation_seconds', 0):.3f} s",
+             f"{milp_result.get('computation_seconds', 0):.3f} s",
+             f"{rcsp_result.get('computation_seconds', 0) - milp_result.get('computation_seconds', 0):+.3f} s"),
+        ]
+        return summary, rows
+
+    if rcsp_ok != milp_ok:
+        winner = "MILP" if milp_ok else "RCSP"
+        loser = "RCSP" if milp_ok else "MILP"
+        summary = (
+            f"El model {winner} ha trobat ruta factible, mentre que el model {loser} l'ha declarada infactible "
+            "(habitualment per l'arrodoniment conservador d'1 kWh en l'RCSP)."
+        )
+        mr = compute_route_metrics(rcsp_result, metadata) if rcsp_ok else None
+        mm = compute_route_metrics(milp_result, metadata) if milp_ok else None
+        rows = [
+            ("Estat", "Factible" if rcsp_ok else "Infactible", "Factible" if milp_ok else "Infactible", "Asimetria"),
+            ("Temps total", format_duration(mr["total_minutes"]) if mr else "—",
+             format_duration(mm["total_minutes"]) if mm else "—", "—"),
+            ("Distància total", f"{mr['distance_km']:.1f} km" if mr else "—",
+             f"{mm['distance_km']:.1f} km" if mm else "—", "—"),
+            ("Cost econòmic", f"{mr['cost_eur']:.2f} €" if mr else "—",
+             f"{mm['cost_eur']:.2f} €" if mm else "—", "—"),
+            ("Temps de càlcul", f"{rcsp_result.get('computation_seconds', 0):.3f} s",
+             f"{milp_result.get('computation_seconds', 0):.3f} s", "—"),
+        ]
+        return summary, rows
+
+    mr = compute_route_metrics(rcsp_result, metadata)
+    mm = compute_route_metrics(milp_result, metadata)
+    same_route = rcsp_result.get("route") == milp_result.get("route")
+    d_obj = mr["objective_min"] - mm["objective_min"]
+    d_time = mr["total_minutes"] - mm["total_minutes"]
+    d_cost = mr["cost_eur"] - mm["cost_eur"]
+    d_dist = mr["distance_km"] - mm["distance_km"]
+    d_comp = mr["computation_seconds"] - mm["computation_seconds"]
+
+    route_match_txt = "Coincideixen en les mateixes estacions" if same_route else "Segueixen parades diferents"
+    summary = (
+        f"{route_match_txt}. Diferència d'objectiu (RCSP − MILP): {d_obj:+.2f} min eq. "
+        f"(temps {d_time:+.1f} min, cost {d_cost:+.2f} €, distància {d_dist:+.1f} km)."
+    )
+
+    r_names = " → ".join(v["name"] for v in rcsp_result.get("visits", []))
+    m_names = " → ".join(v["name"] for v in milp_result.get("visits", []))
+
+    rows = [
+        ("Estat", "Factible", "Factible", "Tots dos factibles"),
+        ("Ruta", r_names, m_names, "Mateixa ruta" if same_route else "Ruta diferent"),
+        ("Parades de recàrrega", str(mr["stop_count"]), str(mm["stop_count"]), f"{mr['stop_count'] - mm['stop_count']:+d}"),
+        ("Distància total", f"{mr['distance_km']:.1f} km", f"{mm['distance_km']:.1f} km", f"{d_dist:+.1f} km"),
+        ("Temps total", format_duration(mr["total_minutes"]), format_duration(mm["total_minutes"]), f"{d_time:+.1f} min"),
+        ("Temps de conducció", f"{mr['driving_minutes']:.1f} min", f"{mm['driving_minutes']:.1f} min",
+         f"{mr['driving_minutes'] - mm['driving_minutes']:+.1f} min"),
+        ("Temps de recàrrega", f"{mr['charging_minutes']:.1f} min", f"{mm['charging_minutes']:.1f} min",
+         f"{mr['charging_minutes'] - mm['charging_minutes']:+.1f} min"),
+        ("Parades fixes", f"{mr['fixed_stop_minutes']:.1f} min", f"{mm['fixed_stop_minutes']:.1f} min",
+         f"{mr['fixed_stop_minutes'] - mm['fixed_stop_minutes']:+.1f} min"),
+        ("Cost econòmic", f"{mr['cost_eur']:.2f} €", f"{mm['cost_eur']:.2f} €", f"{d_cost:+.2f} €"),
+        ("Energia carregada", f"{mr['charged_kwh']:.1f} kWh", f"{mm['charged_kwh']:.1f} kWh",
+         f"{mr['charged_kwh'] - mm['charged_kwh']:+.1f} kWh"),
+        ("Bateria d'arribada", f"{mr['final_pct']:.0f}% ({mr['final_kwh']:.1f} kWh)",
+         f"{mm['final_pct']:.0f}% ({mm['final_kwh']:.1f} kWh)", f"{mr['final_kwh'] - mm['final_kwh']:+.1f} kWh"),
+        ("Objectiu J", f"{mr['objective_min']:.2f} min eq.", f"{mm['objective_min']:.2f} min eq.", f"{d_obj:+.2f} min eq."),
+        ("Temps de càlcul", f"{mr['computation_seconds']:.3f} s", f"{mm['computation_seconds']:.3f} s", f"{d_comp:+.3f} s"),
+    ]
+    return summary, rows
+
+
 def result_description(model_name, result, *, metadata=None):
     if not result.get("feasible"):
         diagnosis = result.get("diagnosis", {}).get("message", "No s'ha trobat una ruta factible.")
@@ -410,7 +510,7 @@ class AddVehicleDialog(tk.Toplevel):
 
         note = ttk.Label(
             frame,
-            text=f"Es desarà a {CUSTOM_VEHICLES_REL.as_posix()} sense modificar e_cars.csv.",
+            text=f"Recorda: el consum és en kWh/100 km (p. ex. 17.5). Es desarà a {CUSTOM_VEHICLES_REL.as_posix()}.",
             foreground="#475569",
         )
         note.grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=(8, 10))
@@ -424,6 +524,21 @@ class AddVehicleDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _event: self.destroy())
 
     def save(self):
+        try:
+            hw_raw = float(self.vars["highway_consumption_kwh_100km"].get().strip().replace(",", "."))
+        except ValueError:
+            hw_raw = 0.0
+        if hw_raw > 45:
+            proceed = messagebox.askyesno(
+                "Consum inusualment alt",
+                f"Has introduït un consum en autopista de {hw_raw:g} kWh/100 km "
+                "(un turisme elèctric sol estar entre 12 i 28 kWh/100 km).\n\n"
+                "Vols desar aquest valor igualment?",
+                parent=self,
+            )
+            if not proceed:
+                return
+
         try:
             created = add_custom_vehicle(
                 self.custom_path,
@@ -445,6 +560,70 @@ class AddVehicleDialog(tk.Toplevel):
         self.destroy()
 
 
+class AddCityDialog(tk.Toplevel):
+    """Diàleg modal per afegir una ciutat personalitzada i desar-la a custom_cities.csv."""
+
+    def __init__(self, parent, custom_cities_path, base_cities, on_created):
+        super().__init__(parent)
+        self.custom_cities_path = custom_cities_path
+        self.base_cities = base_cities
+        self.on_created = on_created
+
+        self.title("Afegir ciutat personalitzada")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        frame = ttk.Frame(self, padding=14)
+        frame.pack(fill="both", expand=True)
+
+        self.name_var = tk.StringVar()
+        self.lat_var = tk.StringVar()
+        self.lon_var = tk.StringVar()
+
+        rows = [
+            ("Nom de la ciutat *", self.name_var),
+            ("Latitud * (ex: 41.5433)", self.lat_var),
+            ("Longitud * (ex: 2.1094)", self.lon_var),
+        ]
+        for idx, (label, var) in enumerate(rows):
+            ttk.Label(frame, text=label).grid(row=idx, column=0, sticky="w", padx=(0, 12), pady=4)
+            entry = ttk.Entry(frame, textvariable=var, width=26)
+            entry.grid(row=idx, column=1, sticky="ew", pady=4)
+            if idx == 0:
+                entry.focus_set()
+
+        note = ttk.Label(
+            frame,
+            text=f"Es desarà a {CUSTOM_CITIES_REL.as_posix()}.",
+            foreground="#475569",
+        )
+        note.grid(row=len(rows), column=0, columnspan=2, sticky="w", pady=(8, 10))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="e")
+        ttk.Button(buttons, text="Cancel·lar", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(buttons, text="Desar ciutat", command=self.save).pack(side="right")
+
+        self.bind("<Return>", lambda _event: self.save())
+        self.bind("<Escape>", lambda _event: self.destroy())
+
+    def save(self):
+        try:
+            name, coords = add_custom_city(
+                self.custom_cities_path,
+                name=self.name_var.get(),
+                latitude=self.lat_var.get(),
+                longitude=self.lon_var.get(),
+                base_cities=self.base_cities,
+            )
+        except ValueError as error:
+            messagebox.showerror("Dades de la ciutat no vàlides", str(error), parent=self)
+            return
+        self.on_created(name, coords)
+        self.destroy()
+
+
 class InteractiveRouteApp:
     def __init__(self, root):
         self.root = root
@@ -452,21 +631,24 @@ class InteractiveRouteApp:
         self.busy = False
         self.catalog_path = ROOT / CATALOG_VEHICLES_REL
         self.custom_path = ROOT / CUSTOM_VEHICLES_REL
+        self.custom_cities_path = ROOT / CUSTOM_CITIES_REL
+        self.cities = {}
         self.all_vehicles = []
         self.filtered_vehicles = []
         self.vehicle_by_label = {}
+        self.latest_results = {}
+        self.latest_metadata = None
 
         self.root.title("Comparador de rutes EV: RCSP i MILP")
-        self.root.geometry("1280x940")
-        self.root.minsize(980, 720)
+        self.root.geometry("1340x960")
+        self.root.minsize(1020, 740)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         controls = ttk.LabelFrame(root, text="Configuració de la ruta, vehicle i bateria", padding=10)
-        controls.pack(fill="x", padx=10, pady=(10, 6))
+        controls.pack(fill="x", padx=10, pady=(8, 4))
         controls.columnconfigure(0, weight=1)
-        controls.columnconfigure(1, weight=1)
-        controls.columnconfigure(2, weight=2)
-        controls.columnconfigure(3, weight=1)
+        controls.columnconfigure(2, weight=1)
+        controls.columnconfigure(4, weight=2)
 
         self.origin_var = tk.StringVar(value="Barcelona")
         self.destination_var = tk.StringVar(value="Madrid")
@@ -476,87 +658,94 @@ class InteractiveRouteApp:
         self.capacity_var = tk.StringVar()
         self.max_dc_var = tk.StringVar()
         self.vehicle_info_var = tk.StringVar()
+        self.reserve_pct_var = tk.IntVar(value=DEFAULT_RESERVE_PCT)
         self.start_pct_var = tk.IntVar(value=100)
-        self.end_pct_var = tk.IntVar(value=10)
+        self.end_pct_var = tk.IntVar(value=DEFAULT_RESERVE_PCT)
         self.start_kwh_var = tk.StringVar()
         self.end_kwh_var = tk.StringVar()
 
-        # Fila 0-1: Origen, Destinació, Lambda, Botó calcular
-        ttk.Label(controls, text="Origen").grid(row=0, column=0, sticky="w", padx=5)
-        self.origin_box = ttk.Combobox(
-            controls, textvariable=self.origin_var, values=tuple(CITY_COORDINATES),
-            state="readonly", width=24,
-        )
-        self.origin_box.grid(row=1, column=0, sticky="ew", padx=5, pady=(0, 6))
+        # Fila 0-1: Origen, Botó invertir, Destinació, + Ciutat, Lambda, Botó calcular
+        ttk.Label(controls, text="Origen").grid(row=0, column=0, sticky="w", padx=4)
+        self.origin_box = ttk.Combobox(controls, textvariable=self.origin_var, state="readonly", width=22)
+        self.origin_box.grid(row=1, column=0, sticky="ew", padx=4, pady=(0, 6))
 
-        ttk.Label(controls, text="Destinació").grid(row=0, column=1, sticky="w", padx=5)
-        self.destination_box = ttk.Combobox(
-            controls, textvariable=self.destination_var, values=tuple(CITY_COORDINATES),
-            state="readonly", width=24,
-        )
-        self.destination_box.grid(row=1, column=1, sticky="ew", padx=5, pady=(0, 6))
+        self.swap_button = ttk.Button(controls, text="⇄", width=3, command=self.swap_origin_destination)
+        self.swap_button.grid(row=1, column=1, padx=2, pady=(0, 6))
+
+        ttk.Label(controls, text="Destinació").grid(row=0, column=2, sticky="w", padx=4)
+        self.destination_box = ttk.Combobox(controls, textvariable=self.destination_var, state="readonly", width=22)
+        self.destination_box.grid(row=1, column=2, sticky="ew", padx=4, pady=(0, 6))
+
+        self.add_city_button = ttk.Button(controls, text="+ Ciutat...", command=self.open_add_city_dialog)
+        self.add_city_button.grid(row=1, column=3, sticky="ew", padx=4, pady=(0, 6))
 
         self.lambda_scale = tk.Scale(
             controls, label="Lambda (min/€)", variable=self.lambda_var,
             from_=0, to=20, resolution=0.5, orient="horizontal",
-            length=300, showvalue=True,
+            length=260, showvalue=True,
         )
-        self.lambda_scale.grid(row=0, column=2, rowspan=2, sticky="ew", padx=10, pady=(0, 6))
+        self.lambda_scale.grid(row=0, column=4, rowspan=2, sticky="ew", padx=8, pady=(0, 6))
 
         self.run_button = ttk.Button(controls, text="Calcular RCSP i MILP", command=self.start)
-        self.run_button.grid(row=1, column=3, sticky="ew", padx=5, pady=(0, 6))
+        self.run_button.grid(row=1, column=5, sticky="ew", padx=4, pady=(0, 6))
 
-        # Fila 2-3: Filtre de vehicle, Selector de vehicle, Afegir cotxe, Capacitat i Potència DC
-        ttk.Label(controls, text="Cercar vehicle (marca, model o any)").grid(row=2, column=0, sticky="w", padx=5)
-        self.vehicle_filter_entry = ttk.Entry(controls, textvariable=self.vehicle_filter_var, width=24)
-        self.vehicle_filter_entry.grid(row=3, column=0, sticky="ew", padx=5, pady=(0, 6))
+        # Fila 2-3: Filtre de vehicle, Selector de vehicle, Afegir cotxe
+        ttk.Label(controls, text="Cercar vehicle (marca, model o any)").grid(row=2, column=0, sticky="w", padx=4)
+        self.vehicle_filter_entry = ttk.Entry(controls, textvariable=self.vehicle_filter_var, width=22)
+        self.vehicle_filter_entry.grid(row=3, column=0, columnspan=2, sticky="ew", padx=4, pady=(0, 6))
         self.vehicle_filter_var.trace_add("write", lambda *_args: self.apply_vehicle_filter())
 
-        ttk.Label(controls, text="Vehicle elèctric").grid(row=2, column=1, columnspan=2, sticky="w", padx=5)
-        self.vehicle_box = ttk.Combobox(
-            controls, textvariable=self.vehicle_label_var, state="readonly", width=48,
-        )
-        self.vehicle_box.grid(row=3, column=1, columnspan=2, sticky="ew", padx=5, pady=(0, 6))
+        ttk.Label(controls, text="Vehicle elèctric").grid(row=2, column=2, columnspan=3, sticky="w", padx=4)
+        self.vehicle_box = ttk.Combobox(controls, textvariable=self.vehicle_label_var, state="readonly", width=48)
+        self.vehicle_box.grid(row=3, column=2, columnspan=3, sticky="ew", padx=4, pady=(0, 6))
         self.vehicle_box.bind("<<ComboboxSelected>>", lambda _event: self.on_vehicle_selected())
 
         self.add_vehicle_button = ttk.Button(
             controls, text="+ Afegir cotxe manual...", command=self.open_add_vehicle_dialog
         )
-        self.add_vehicle_button.grid(row=3, column=3, sticky="ew", padx=5, pady=(0, 6))
+        self.add_vehicle_button.grid(row=3, column=5, sticky="ew", padx=4, pady=(0, 6))
 
-        # Fila 4: Paràmetres del vehicle i percentatges de bateria
+        # Fila 4: Paràmetres del vehicle, reserva i percentatges de bateria (fins al 5%)
         battery_frame = ttk.Frame(controls)
-        battery_frame.grid(row=4, column=0, columnspan=4, sticky="ew", padx=5, pady=(2, 0))
-        for col in (5, 7):
+        battery_frame.grid(row=4, column=0, columnspan=6, sticky="ew", padx=4, pady=(2, 0))
+        for col in (7, 10):
             battery_frame.columnconfigure(col, weight=1)
 
-        ttk.Label(battery_frame, text="Capacitat útil (kWh):").grid(row=0, column=0, sticky="w")
-        self.capacity_entry = ttk.Entry(battery_frame, textvariable=self.capacity_var, width=8)
-        self.capacity_entry.grid(row=0, column=1, sticky="w", padx=(4, 12))
+        ttk.Label(battery_frame, text="Capacitat (kWh):").grid(row=0, column=0, sticky="w")
+        self.capacity_entry = ttk.Entry(battery_frame, textvariable=self.capacity_var, width=7)
+        self.capacity_entry.grid(row=0, column=1, sticky="w", padx=(4, 10))
         self.capacity_var.trace_add("write", lambda *_args: self.update_battery_labels())
 
-        ttk.Label(battery_frame, text="Potència DC màx. (kW):").grid(row=0, column=2, sticky="w")
-        self.max_dc_entry = ttk.Entry(battery_frame, textvariable=self.max_dc_var, width=7)
-        self.max_dc_entry.grid(row=0, column=3, sticky="w", padx=(4, 14))
+        ttk.Label(battery_frame, text="DC màx. (kW):").grid(row=0, column=2, sticky="w")
+        self.max_dc_entry = ttk.Entry(battery_frame, textvariable=self.max_dc_var, width=6)
+        self.max_dc_entry.grid(row=0, column=3, sticky="w", padx=(4, 10))
 
-        ttk.Label(battery_frame, text="Sortida (%):").grid(row=0, column=4, sticky="w")
+        ttk.Label(battery_frame, text="Reserva (%):").grid(row=0, column=4, sticky="w")
+        self.reserve_spin = ttk.Spinbox(
+            battery_frame, textvariable=self.reserve_pct_var, from_=0, to=30, increment=1,
+            width=4, command=self.update_battery_labels,
+        )
+        self.reserve_spin.grid(row=0, column=5, sticky="w", padx=(4, 12))
+        self.reserve_pct_var.trace_add("write", lambda *_args: self.update_battery_labels())
+
+        ttk.Label(battery_frame, text="Sortida (%):").grid(row=0, column=6, sticky="w")
         self.start_pct_scale = tk.Scale(
-            battery_frame, variable=self.start_pct_var, from_=10, to=100, resolution=1,
-            orient="horizontal", length=160, showvalue=False, command=lambda _v: self.update_battery_labels(),
+            battery_frame, variable=self.start_pct_var, from_=5, to=100, resolution=1,
+            orient="horizontal", length=140, showvalue=False, command=lambda _v: self.update_battery_labels(),
         )
-        self.start_pct_scale.grid(row=0, column=5, sticky="ew", padx=(4, 4))
-        ttk.Label(battery_frame, textvariable=self.start_kwh_var, width=16).grid(row=0, column=6, sticky="w", padx=(0, 12))
+        self.start_pct_scale.grid(row=0, column=7, sticky="ew", padx=(4, 4))
+        ttk.Label(battery_frame, textvariable=self.start_kwh_var, width=15).grid(row=0, column=8, sticky="w", padx=(0, 10))
 
-        ttk.Label(battery_frame, text="Arribada mín. (%):").grid(row=0, column=7, sticky="w")
+        ttk.Label(battery_frame, text="Arribada mín. (%):").grid(row=0, column=9, sticky="w")
         self.end_pct_scale = tk.Scale(
-            battery_frame, variable=self.end_pct_var, from_=0, to=100, resolution=1,
-            orient="horizontal", length=160, showvalue=False, command=lambda _v: self.update_battery_labels(),
+            battery_frame, variable=self.end_pct_var, from_=5, to=100, resolution=1,
+            orient="horizontal", length=140, showvalue=False, command=lambda _v: self.update_battery_labels(),
         )
-        self.end_pct_scale.grid(row=0, column=8, sticky="ew", padx=(4, 4))
-        ttk.Label(battery_frame, textvariable=self.end_kwh_var, width=22).grid(row=0, column=9, sticky="w")
+        self.end_pct_scale.grid(row=0, column=10, sticky="ew", padx=(4, 4))
+        ttk.Label(battery_frame, textvariable=self.end_kwh_var, width=21).grid(row=0, column=11, sticky="w")
 
         self.vehicle_info_label = ttk.Label(controls, textvariable=self.vehicle_info_var, foreground="#334155")
-        self.vehicle_info_label.grid(row=5, column=0, columnspan=4, sticky="w", padx=5, pady=(6, 0))
+        self.vehicle_info_label.grid(row=5, column=0, columnspan=6, sticky="w", padx=4, pady=(6, 0))
 
         self.status_var = tk.StringVar(value="Selecciona origen, destinació, vehicle i bateria.")
         self.status_label = ttk.Label(root, textvariable=self.status_var, padding=(12, 2))
@@ -567,17 +756,39 @@ class InteractiveRouteApp:
         self.tabs = {}
         self.kpi_vars = {}
         self.itinerary_trees = {}
+        self.itinerary_containers = {}
+        self.itinerary_buttons = {}
+        self.itinerary_visible = {}
+        self.itinerary_counts = {}
         self.image_labels = {}
+        self.profile_labels = {}
 
         for model_name in ("RCSP", "MILP"):
             frame = ttk.Frame(self.notebook, padding=8)
             self.notebook.add(frame, text=model_name)
 
-            # Targetes KPI: Temps, Distància, Diners i Energia, Model
+            # 1. PRIMER: Mapa de ruta a l'esquerra + Gràfic de perfil de bateria a la dreta
+            visuals = ttk.Frame(frame)
+            visuals.pack(fill="both", expand=True, pady=(0, 6))
+            visuals.columnconfigure(0, weight=3)
+            visuals.columnconfigure(1, weight=2)
+            visuals.rowconfigure(0, weight=1)
+
+            map_box = ttk.LabelFrame(visuals, text="Mapa de la ruta", padding=4)
+            map_box.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+            map_label = ttk.Label(map_box, anchor="center", text="Encara no s'ha calculat cap ruta.")
+            map_label.pack(fill="both", expand=True)
+
+            profile_box = ttk.LabelFrame(visuals, text="Perfil de bateria (% SoC i kWh)", padding=4)
+            profile_box.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+            profile_label = ttk.Label(profile_box, anchor="center", text="Encara no s'ha calculat cap ruta.")
+            profile_label.pack(fill="both", expand=True)
+
+            # 2. A SOTA: Dades principals de la ruta (targetes KPI)
             kpi_bar = ttk.Frame(frame)
             kpi_bar.pack(fill="x", pady=(0, 6))
             for col in range(4):
-                kpi_bar.columnconfigure(col, weight=1, uniform="kpi")
+                kpi_bar.columnconfigure(col, weight=1, uniform=f"kpi_{model_name}")
 
             card_defs = [
                 ("temps", "Temps"),
@@ -593,11 +804,15 @@ class InteractiveRouteApp:
                 self.kpi_vars[model_name][card_key] = var
                 ttk.Label(card, textvariable=var, justify="left").pack(anchor="w", fill="x")
 
-            # Cos dividit: taula d'itinerari a dalt + mapa a sota
-            paned = ttk.PanedWindow(frame, orient="vertical")
-            paned.pack(fill="both", expand=True)
+            # 3. DESPLEGABLE: Botó per mostrar/amagar l'itinerari detallat
+            toggle_btn = ttk.Button(
+                frame,
+                text="▶ Mostrar itinerari i parades (0 etapes)",
+                command=lambda m=model_name: self.toggle_itinerary(m),
+            )
+            toggle_btn.pack(anchor="w")
 
-            table_frame = ttk.LabelFrame(paned, text="Itinerari i parades de recàrrega", padding=4)
+            table_frame = ttk.LabelFrame(frame, text="Itinerari i parades de recàrrega", padding=4)
             columns = (
                 "step", "role", "name", "leg_distance", "arrival",
                 "charge", "departure", "power", "tariff", "stop_time", "cost",
@@ -616,9 +831,9 @@ class InteractiveRouteApp:
                 "cost": "Cost",
             }
             widths = {
-                "step": 34, "role": 82, "name": 230, "leg_distance": 76,
-                "arrival": 122, "charge": 128, "departure": 122,
-                "power": 72, "tariff": 92, "stop_time": 92, "cost": 72,
+                "step": 34, "role": 82, "name": 220, "leg_distance": 74,
+                "arrival": 118, "charge": 124, "departure": 118,
+                "power": 70, "tariff": 90, "stop_time": 90, "cost": 70,
             }
             tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=5)
             for col_id in columns:
@@ -629,18 +844,89 @@ class InteractiveRouteApp:
             tree.configure(yscrollcommand=scroll.set)
             tree.pack(side="left", fill="both", expand=True)
             scroll.pack(side="right", fill="y")
-            paned.add(table_frame, weight=1)
-
-            map_frame = ttk.Frame(paned, padding=(0, 4, 0, 0))
-            image = ttk.Label(map_frame, anchor="center")
-            image.pack(fill="both", expand=True)
-            paned.add(map_frame, weight=3)
 
             self.tabs[model_name] = frame
+            self.image_labels[model_name] = map_label
+            self.profile_labels[model_name] = profile_label
             self.itinerary_trees[model_name] = tree
-            self.image_labels[model_name] = image
+            self.itinerary_containers[model_name] = table_frame
+            self.itinerary_buttons[model_name] = toggle_btn
+            self.itinerary_visible[model_name] = False
+            self.itinerary_counts[model_name] = 0
 
+        # 3a pestanya: Comparativa RCSP vs MILP
+        comp_frame = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(comp_frame, text="Comparativa RCSP vs MILP")
+        self.tabs["Comparativa"] = comp_frame
+
+        summary_card = ttk.LabelFrame(comp_frame, text="Resum comparatiu", padding=10)
+        summary_card.pack(fill="x", pady=(0, 10))
+        self.comparison_summary_var = tk.StringVar(
+            value="Calcula una ruta per comparar els resultats de l'RCSP discret i el MILP continu exacte."
+        )
+        ttk.Label(summary_card, textvariable=self.comparison_summary_var, wraplength=1180, justify="left").pack(anchor="w")
+
+        comp_table_card = ttk.LabelFrame(comp_frame, text="Comparació mètrica a mètrica (diferència = RCSP − MILP)", padding=6)
+        comp_table_card.pack(fill="both", expand=True)
+        comp_cols = ("metric", "rcsp", "milp", "diff")
+        self.comparison_tree = ttk.Treeview(comp_table_card, columns=comp_cols, show="headings", height=14)
+        comp_headings = {
+            "metric": "Mètrica",
+            "rcsp": "RCSP (discret)",
+            "milp": "MILP (continu exacte)",
+            "diff": "Diferència (RCSP − MILP)",
+        }
+        comp_widths = {"metric": 200, "rcsp": 360, "milp": 360, "diff": 220}
+        for col_id in comp_cols:
+            self.comparison_tree.heading(col_id, text=comp_headings[col_id])
+            self.comparison_tree.column(col_id, width=comp_widths[col_id], anchor="w" if col_id != "diff" else "center")
+        comp_scroll = ttk.Scrollbar(comp_table_card, orient="vertical", command=self.comparison_tree.yview)
+        self.comparison_tree.configure(yscrollcommand=comp_scroll.set)
+        self.comparison_tree.pack(side="left", fill="both", expand=True)
+        comp_scroll.pack(side="right", fill="y")
+
+        self.reload_cities()
         self.reload_vehicles(select_key=DEFAULT_VEHICLE_KEY)
+
+    def reload_cities(self, select_origin=None, select_destination=None):
+        self.cities = load_city_coordinates(CITY_COORDINATES, self.custom_cities_path)
+        names = tuple(self.cities.keys())
+        self.origin_box.configure(values=names)
+        self.destination_box.configure(values=names)
+        if select_origin and select_origin in self.cities:
+            self.origin_var.set(select_origin)
+        elif self.origin_var.get() not in self.cities and names:
+            self.origin_var.set(names[0])
+        if select_destination and select_destination in self.cities:
+            self.destination_var.set(select_destination)
+        elif self.destination_var.get() not in self.cities and len(names) > 1:
+            self.destination_var.set(names[1])
+
+    def swap_origin_destination(self):
+        origin = self.origin_var.get()
+        destination = self.destination_var.get()
+        self.origin_var.set(destination)
+        self.destination_var.set(origin)
+        self.status_var.set(f"Origen i destinació invertits: {destination} → {origin}.")
+
+    def open_add_city_dialog(self):
+        def handle_created(name, _coords):
+            self.reload_cities()
+            self.destination_var.set(name)
+            self.status_var.set(f"Ciutat afegida a {CUSTOM_CITIES_REL.as_posix()} i seleccionada com a destinació: {name}.")
+
+        AddCityDialog(self.root, self.custom_cities_path, CITY_COORDINATES, handle_created)
+
+    def toggle_itinerary(self, model_name):
+        visible = not self.itinerary_visible[model_name]
+        self.itinerary_visible[model_name] = visible
+        count = self.itinerary_counts[model_name]
+        if visible:
+            self.itinerary_containers[model_name].pack(fill="x", pady=(4, 0))
+            self.itinerary_buttons[model_name].configure(text=f"▼ Amagar itinerari i parades ({count} etapes)")
+        else:
+            self.itinerary_containers[model_name].pack_forget()
+            self.itinerary_buttons[model_name].configure(text=f"▶ Mostrar itinerari i parades ({count} etapes)")
 
     def reload_vehicles(self, select_key=None):
         self.all_vehicles = load_vehicle_catalog(
@@ -711,7 +997,7 @@ class InteractiveRouteApp:
         self.vehicle_info_var.set(
             f"Consum autopista: {vehicle['consumption_kwh_100km']:.1f} kWh/100 km · "
             f"Bateria {bat_note}: {vehicle['usable_battery_kwh']:.1f} kWh · "
-            f"Font: {origin_text} · Reserva de seguretat: {DEFAULT_RESERVE_KWH:g} kWh"
+            f"Font: {origin_text}"
         )
         self.update_battery_labels()
 
@@ -720,19 +1006,20 @@ class InteractiveRouteApp:
         end_pct = self.end_pct_var.get()
         try:
             capacity = float(self.capacity_var.get().replace(",", "."))
-            if not math.isfinite(capacity) or capacity <= 0:
+            res_pct = float(self.reserve_pct_var.get())
+            if not math.isfinite(capacity) or capacity <= 0 or not math.isfinite(res_pct):
                 raise ValueError
-        except ValueError:
+        except (ValueError, tk.TclError):
             self.start_kwh_var.set(f"{start_pct}% (— kWh)")
             self.end_kwh_var.set(f"{end_pct}% (— kWh)")
             return
 
+        reserve_kwh = capacity * res_pct / 100.0
         start_kwh = capacity * start_pct / 100.0
         end_kwh = capacity * end_pct / 100.0
         self.start_kwh_var.set(f"{start_pct}% ({start_kwh:.1f} kWh)")
-        if end_kwh < DEFAULT_RESERVE_KWH:
-            reserve_pct = DEFAULT_RESERVE_KWH / capacity * 100.0
-            self.end_kwh_var.set(f"{end_pct}% → mín. {DEFAULT_RESERVE_KWH:g} kWh ({reserve_pct:.0f}%)")
+        if end_kwh < reserve_kwh:
+            self.end_kwh_var.set(f"{end_pct}% → mín. {reserve_kwh:.1f} kWh ({res_pct:.0f}%)")
         else:
             self.end_kwh_var.set(f"{end_pct}% ({end_kwh:.1f} kWh)")
 
@@ -751,19 +1038,22 @@ class InteractiveRouteApp:
         self.run_button.configure(state=state)
         self.origin_box.configure(state=readonly_state)
         self.destination_box.configure(state=readonly_state)
+        self.swap_button.configure(state=state)
+        self.add_city_button.configure(state=state)
         self.lambda_scale.configure(state=state)
         self.vehicle_filter_entry.configure(state=state)
         self.vehicle_box.configure(state=readonly_state)
         self.add_vehicle_button.configure(state=state)
         self.capacity_entry.configure(state=state)
         self.max_dc_entry.configure(state=state)
+        self.reserve_spin.configure(state=state)
         self.start_pct_scale.configure(state=state)
         self.end_pct_scale.configure(state=state)
 
     def start(self):
         try:
             origin, destination, weight = validate_selection(
-                self.origin_var.get(), self.destination_var.get(), self.lambda_var.get()
+                self.origin_var.get(), self.destination_var.get(), self.lambda_var.get(), cities=self.cities
             )
             vehicle = dict(self.selected_vehicle())
             battery_params = validate_battery_parameters(
@@ -771,14 +1061,20 @@ class InteractiveRouteApp:
                 self.max_dc_var.get(),
                 self.start_pct_var.get(),
                 self.end_pct_var.get(),
-                reserve_kwh=DEFAULT_RESERVE_KWH,
+                reserve_pct=self.reserve_pct_var.get(),
             )
-        except ValueError as error:
+        except (ValueError, tk.TclError) as error:
             messagebox.showerror("Selecció no vàlida", str(error), parent=self.root)
             return
 
         vehicle["usable_battery_kwh"] = battery_params["capacity_kwh"]
         vehicle["max_dc_kw"] = battery_params["max_dc_kw"]
+
+        self.latest_results = {}
+        self.latest_metadata = None
+        self.comparison_summary_var.set("Calculant RCSP i MILP per generar la comparativa...")
+        for item_id in self.comparison_tree.get_children():
+            self.comparison_tree.delete(item_id)
 
         origin_name, destination_name = self.origin_var.get(), self.destination_var.get()
         route_slug = f"{slugify(origin_name)}_to_{slugify(destination_name)}"
@@ -813,7 +1109,7 @@ class InteractiveRouteApp:
             config = Config(
                 capacity_kwh=battery_params["capacity_kwh"],
                 initial_kwh=battery_params["initial_kwh"],
-                reserve_kwh=metadata["graph_reserve_kwh"],
+                reserve_kwh=battery_params["reserve_kwh"],
                 energy_step_kwh=1,
                 charge_step_kwh=1,
                 vehicle_max_dc_kw=battery_params["max_dc_kw"],
@@ -827,10 +1123,20 @@ class InteractiveRouteApp:
             boundary_path = ROOT / "results/maps/NUTS_RG_01M_2024_4326_LEVL_2.geojson"
             boundary_data = None
 
-            def save_map(model_name, result, result_path):
+            def save_visuals(model_name, result, result_path):
                 nonlocal boundary_data
                 if not result.get("feasible"):
-                    return None, None
+                    return None, None, None
+                map_path, profile_path, map_error = None, None, None
+                try:
+                    profile_path = plotter.plot_battery_profile(
+                        result,
+                        arcs_by_pair,
+                        map_dir / f"{model_name.lower()}_profile.png",
+                        title_prefix=f"Perfil de bateria — {model_name.upper()}",
+                    )
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    map_error = str(error)
                 try:
                     if boundary_data is None:
                         boundary_data = (
@@ -848,32 +1154,44 @@ class InteractiveRouteApp:
                         timeout=60,
                         offline=False,
                     )
-                    image_path = map_dir / f"{model_name.lower()}.png"
-                    return plotter.plot_route(
-                        regions, route_result, route_nodes, geometries, image_path,
-                    ), None
+                    map_path = plotter.plot_route(
+                        regions, route_result, route_nodes, geometries, map_dir / f"{model_name.lower()}.png",
+                    )
                 except (OSError, ValueError, KeyError, TypeError, plotter.OSRMError) as error:
-                    return None, str(error)
+                    map_error = str(error)
+                return map_path, profile_path, map_error
 
             self.events.put(("status", "Resolent primer l'RCSP..."))
             rcsp_result = solve_rcsp(nodes, arcs, "origin", "destination", config)
             rcsp_result.update({"case": route_slug, "metadata": metadata})
             rcsp_path = run_dir / "rcsp.json"
             write_json(rcsp_path, rcsp_result)
-            rcsp_image, rcsp_map_error = save_map("rcsp", rcsp_result, rcsp_path)
-            self.events.put(("result", "RCSP", rcsp_result, metadata, arcs_by_pair, rcsp_image, rcsp_map_error))
+            rcsp_image, rcsp_profile, rcsp_map_error = save_visuals("rcsp", rcsp_result, rcsp_path)
+            self.events.put(("result", "RCSP", rcsp_result, metadata, arcs_by_pair, rcsp_image, rcsp_profile, rcsp_map_error))
 
             self.events.put(("status", "RCSP mostrat; resolent ara el MILP..."))
             milp_result = solve_milp(nodes, arcs, "origin", "destination", config)
             milp_result.update({"case": route_slug, "metadata": metadata})
             milp_path = run_dir / "milp.json"
             write_json(milp_path, milp_result)
-            milp_image, milp_map_error = save_map("milp", milp_result, milp_path)
-            self.events.put(("result", "MILP", milp_result, metadata, arcs_by_pair, milp_image, milp_map_error))
+            milp_image, milp_profile, milp_map_error = save_visuals("milp", milp_result, milp_path)
+            self.events.put(("result", "MILP", milp_result, metadata, arcs_by_pair, milp_image, milp_profile, milp_map_error))
         except Exception as error:
             self.events.put(("error", f"{type(error).__name__}: {error}"))
 
-    def update_result_tab(self, model_name, result, metadata, arcs_by_pair, image_path, map_error):
+    def _display_image(self, label_widget, path, max_size, fallback_text):
+        if path is not None:
+            with Image.open(path) as source:
+                image = source.copy()
+            image.thumbnail(max_size, Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(image)
+            label_widget.configure(image=photo, text="")
+            label_widget.image = photo
+        else:
+            label_widget.configure(image="", text=fallback_text)
+            label_widget.image = None
+
+    def update_result_tab(self, model_name, result, metadata, arcs_by_pair, image_path, profile_path, map_error):
         cards = self.kpi_vars[model_name]
         tree = self.itinerary_trees[model_name]
         for item_id in tree.get_children():
@@ -885,8 +1203,11 @@ class InteractiveRouteApp:
             cards["distancia"].set("0 parades")
             cards["diners"].set(diagnosis)
             cards["model"].set(f"Càlcul: {result.get('computation_seconds', 0):.2f} s")
-            self.image_labels[model_name].configure(image="", text="No hi ha mapa perquè la ruta és infactible.")
-            self.image_labels[model_name].image = None
+            self.itinerary_counts[model_name] = 0
+            label_prefix = "▼ Amagar" if self.itinerary_visible[model_name] else "▶ Mostrar"
+            self.itinerary_buttons[model_name].configure(text=f"{label_prefix} itinerari i parades (0 etapes)")
+            self._display_image(self.image_labels[model_name], None, (640, 440), "No hi ha mapa perquè la ruta és infactible.")
+            self._display_image(self.profile_labels[model_name], None, (480, 440), "No hi ha perfil de bateria.")
             return
 
         m = compute_route_metrics(result, metadata)
@@ -916,14 +1237,18 @@ class InteractiveRouteApp:
             if model_name == "RCSP"
             else f"Nodes HiGHS: {result.get('mip_node_count', 'n/d')} · Gap MIP: {result.get('mip_gap', 'n/d')}"
         )
-        map_note = f"\nAvís mapa: {map_error}" if map_error else ""
+        map_note = f"\nAvís gràfic: {map_error}" if map_error else ""
         cards["model"].set(
             f"Objectiu: {m['objective_min']:.2f} min eq.\n"
             f"Temps de càlcul: {m['computation_seconds']:.2f} s\n"
             f"{solver_detail}{map_note}"
         )
 
-        for row in build_itinerary_rows(result, arcs_by_pair):
+        rows = build_itinerary_rows(result, arcs_by_pair)
+        self.itinerary_counts[model_name] = len(rows)
+        label_prefix = "▼ Amagar" if self.itinerary_visible[model_name] else "▶ Mostrar"
+        self.itinerary_buttons[model_name].configure(text=f"{label_prefix} itinerari i parades ({len(rows)} etapes)")
+        for row in rows:
             tree.insert(
                 "",
                 "end",
@@ -934,16 +1259,21 @@ class InteractiveRouteApp:
                 ),
             )
 
-        if image_path is not None:
-            with Image.open(image_path) as source:
-                image = source.copy()
-            image.thumbnail((1040, 520), Image.Resampling.LANCZOS)
-            photo = ImageTk.PhotoImage(image)
-            self.image_labels[model_name].configure(image=photo, text="")
-            self.image_labels[model_name].image = photo
-        elif map_error:
-            self.image_labels[model_name].configure(image="", text=f"No s'ha pogut generar el mapa: {map_error}")
-            self.image_labels[model_name].image = None
+        map_fallback = f"No s'ha pogut generar el mapa: {map_error}" if map_error else "Mapa no disponible."
+        self._display_image(self.image_labels[model_name], image_path, (660, 450), map_fallback)
+        self._display_image(self.profile_labels[model_name], profile_path, (490, 450), "Perfil no disponible.")
+
+    def update_comparison_tab(self):
+        rcsp_res = self.latest_results.get("RCSP")
+        milp_res = self.latest_results.get("MILP")
+        if rcsp_res is None or milp_res is None:
+            return
+        summary, rows = build_comparison_data(rcsp_res, milp_res, self.latest_metadata)
+        self.comparison_summary_var.set(summary)
+        for item_id in self.comparison_tree.get_children():
+            self.comparison_tree.delete(item_id)
+        for row in rows:
+            self.comparison_tree.insert("", "end", values=row)
 
     def poll_events(self):
         try:
@@ -955,13 +1285,16 @@ class InteractiveRouteApp:
         if event[0] == "status":
             self.status_var.set(event[1])
         elif event[0] == "result":
-            _, model_name, result, metadata, arcs_by_pair, image_path, map_error = event
-            self.update_result_tab(model_name, result, metadata, arcs_by_pair, image_path, map_error)
+            _, model_name, result, metadata, arcs_by_pair, image_path, profile_path, map_error = event
+            self.latest_results[model_name] = result
+            self.latest_metadata = metadata
+            self.update_result_tab(model_name, result, metadata, arcs_by_pair, image_path, profile_path, map_error)
             self.notebook.select(self.tabs[model_name])
             if model_name == "RCSP":
                 self.status_var.set("RCSP llest i visible; el MILP s'està calculant.")
             else:
-                self.status_var.set("RCSP i MILP completats.")
+                self.update_comparison_tab()
+                self.status_var.set("RCSP, MILP i comparativa completats.")
                 self.set_busy(False)
         elif event[0] == "error":
             self.status_var.set("El càlcul ha fallat.")

@@ -265,6 +265,117 @@ def plot_route(regions, result, nodes, route_geometries, output_path, *, show=Fa
     return output_path
 
 
+def plot_battery_profile(result, arcs_by_pair, output_path, *, title_prefix="Perfil de bateria"):
+    """Genera el gràfic de l'evolució del % de bateria i kWh al llarg de la ruta."""
+    visits = result.get("visits", [])
+    if not result.get("feasible") or not visits:
+        raise ValueError("Cal una ruta factible amb visites per dibuixar el perfil de bateria.")
+
+    cfg = result.get("config", {})
+    capacity = float(cfg.get("capacity_kwh") or 1.0)
+    reserve_kwh = float(cfg.get("reserve_kwh") or 0.0)
+    dest_min_kwh = cfg.get("destination_min_kwh")
+    dest_min_kwh = float(dest_min_kwh) if dest_min_kwh is not None else reserve_kwh
+
+    figure, axis = plt.subplots(figsize=(6.8, 5.4))
+    axis.set_facecolor("#f8fafc")
+
+    cum_km = 0.0
+    x_positions = [0.0]
+    stop_counter = 0
+
+    for idx in range(len(visits) - 1):
+        current = visits[idx]
+        nxt = visits[idx + 1]
+        arc = (arcs_by_pair or {}).get((current["node_id"], nxt["node_id"]))
+        leg_km = float(arc.distance_km) if arc is not None else (
+            float(result.get("distance_km", 0.0)) / max(1, len(visits) - 1)
+        )
+        next_km = cum_km + leg_km
+        dep_pct = float(current["departure_energy_kwh"]) / capacity * 100.0
+        arr_pct = float(nxt["arrival_energy_kwh"]) / capacity * 100.0
+        axis.plot([cum_km, next_km], [dep_pct, arr_pct], color="#087eaf", linewidth=2.3, zorder=3)
+
+        nxt_dep_kwh = float(nxt["departure_energy_kwh"])
+        nxt_arr_kwh = float(nxt["arrival_energy_kwh"])
+        if idx + 1 < len(visits) - 1 and nxt_dep_kwh > nxt_arr_kwh + 1e-5:
+            stop_counter += 1
+            nxt_dep_pct = nxt_dep_kwh / capacity * 100.0
+            charged_kwh = nxt_dep_kwh - nxt_arr_kwh
+            axis.plot([next_km, next_km], [arr_pct, nxt_dep_pct], color="#f28e2b", linewidth=2.6, zorder=4)
+            axis.scatter([next_km, next_km], [arr_pct, nxt_dep_pct], marker="D", color="#f28e2b",
+                         edgecolor="white", s=46, zorder=5)
+            axis.annotate(
+                f"#{stop_counter} (+{charged_kwh:.1f} kWh)",
+                (next_km, nxt_dep_pct),
+                xytext=(5, 4),
+                textcoords="offset points",
+                fontsize=7.5,
+                color="#9a3412",
+                zorder=6,
+            )
+
+        cum_km = next_km
+        x_positions.append(cum_km)
+
+    initial_pct = float(visits[0]["departure_energy_kwh"]) / capacity * 100.0
+    final_pct = float(visits[-1]["arrival_energy_kwh"]) / capacity * 100.0
+    axis.scatter([0.0], [initial_pct], color="#16803c", edgecolor="white", s=70, zorder=6, label="Origen")
+    axis.scatter([cum_km], [final_pct], color="#d62828", edgecolor="white", s=70, zorder=6, label="Destinació")
+
+    reserve_pct = reserve_kwh / capacity * 100.0
+    axis.axhspan(0, reserve_pct, color="#fee2e2", alpha=0.5, zorder=1)
+    axis.axhline(reserve_pct, color="#dc2626", linestyle="--", linewidth=1.2, zorder=2,
+                 label=f"Reserva ({reserve_pct:.0f}% · {reserve_kwh:.1f} kWh)")
+
+    if dest_min_kwh > reserve_kwh + 1e-5:
+        dest_min_pct = dest_min_kwh / capacity * 100.0
+        axis.axhline(dest_min_pct, color="#7c3aed", linestyle=":", linewidth=1.3, zorder=2,
+                     label=f"Mín. arribada ({dest_min_pct:.0f}% · {dest_min_kwh:.1f} kWh)")
+
+    x_max = max(cum_km, 1.0)
+    axis.set_xlim(-x_max * 0.03, x_max * 1.06)
+    axis.set_ylim(0, 106)
+    axis.yaxis.set_major_formatter(FuncFormatter(lambda y, _pos: f"{y:g}%"))
+    axis.set_title(title_prefix, fontsize=12, fontweight="bold", color="#1e293b", pad=10)
+    axis.set_xlabel("Distància acumulada (km)", fontsize=9.5, color="#334155", labelpad=6)
+    axis.set_ylabel("Bateria (% SoC)", fontsize=9.5, color="#334155", labelpad=6)
+    axis.tick_params(axis="both", colors="#475569", labelsize=8.5)
+    for spine in axis.spines.values():
+        spine.set_color("#b8c0c8")
+        spine.set_linewidth(0.8)
+    axis.grid(color="#cbd5e1", linestyle="--", linewidth=0.55, alpha=0.8, zorder=0)
+
+    right_axis = axis.twinx()
+    right_axis.set_ylim(0, 1.06 * capacity)
+    right_axis.set_ylabel("Energia (kWh)", fontsize=9, color="#64748b", labelpad=6)
+    right_axis.tick_params(axis="y", colors="#64748b", labelsize=8.5)
+    for spine in right_axis.spines.values():
+        spine.set_color("#b8c0c8")
+        spine.set_linewidth(0.8)
+
+    handles = [
+        Line2D([0], [0], color="#087eaf", linewidth=2.3, label="Conducció"),
+        Line2D([0], [0], color="#f28e2b", marker="D", markersize=6, linewidth=2.4, label="Recàrrega"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="#16803c", markersize=7, label="Origen"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="#d62828", markersize=7, label="Destinació"),
+        Line2D([0], [0], color="#dc2626", linestyle="--", linewidth=1.2,
+               label=f"Reserva ({reserve_pct:.0f}% · {reserve_kwh:.1f} kWh)"),
+    ]
+    if dest_min_kwh > reserve_kwh + 1e-5:
+        dest_min_pct = dest_min_kwh / capacity * 100.0
+        handles.append(Line2D([0], [0], color="#7c3aed", linestyle=":", linewidth=1.3,
+                              label=f"Mín. arribada ({dest_min_pct:.0f}% · {dest_min_kwh:.1f} kWh)"))
+    axis.legend(handles=handles, loc="best", fontsize=8, framealpha=0.92)
+
+    figure.tight_layout()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(output_path, dpi=160, bbox_inches="tight")
+    plt.close(figure)
+    return output_path
+
+
 def next_available_path(path):
     path = Path(path)
     if not path.exists():

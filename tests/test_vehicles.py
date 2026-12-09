@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from ev_route.cities import add_custom_city, load_city_coordinates
 from ev_route.vehicles import (
     CUSTOM_VEHICLE_COLUMNS,
     add_custom_vehicle,
@@ -129,6 +130,23 @@ class VehicleCatalogTests(unittest.TestCase):
             self.assertAlmostEqual(loaded_arcs[0].energy_kwh, 40.0, places=6)
             self.assertEqual(metadata["graph_battery_kwh"], 82.5)
             self.assertEqual(metadata["base_route_distance_km"], 200.0)
+
+    def test_add_custom_city_creates_csv_and_rejects_duplicates(self):
+        base = {"Barcelona": (2.1734, 41.3851), "Madrid": (-3.7038, 40.4168)}
+        with tempfile.TemporaryDirectory() as directory:
+            custom_path = Path(directory) / "custom_cities.csv"
+            name, coords = add_custom_city(
+                custom_path, name="Sabadell", latitude="41,5433", longitude="2.1094", base_cities=base
+            )
+            self.assertEqual(name, "Sabadell")
+            self.assertAlmostEqual(coords[0], 2.1094)
+            self.assertAlmostEqual(coords[1], 41.5433)
+            merged = load_city_coordinates(base, custom_path)
+            self.assertIn("Sabadell", merged)
+            with self.assertRaises(ValueError):
+                add_custom_city(custom_path, name="barcelona", latitude=41.0, longitude=2.0, base_cities=base)
+            with self.assertRaises(ValueError):
+                add_custom_city(custom_path, name="BadLat", latitude=95.0, longitude=2.0, base_cities=base)
 
 
 if __name__ == "__main__":

@@ -88,6 +88,27 @@ class PlotBestRouteTests(unittest.TestCase):
         self.assertEqual(plotter.format_latitude(41.5), "41.5° N")
         self.assertEqual(plotter.format_latitude(-12), "12° S")
 
+    def test_writes_battery_profile_png(self):
+        class StubArc:
+            def __init__(self, distance_km):
+                self.distance_km = distance_km
+
+        result = {
+            "feasible": True,
+            "config": {"capacity_kwh": 40.0, "reserve_kwh": 2.0, "destination_min_kwh": 4.0},
+            "distance_km": 220.0,
+            "visits": [
+                {"node_id": "origin", "name": "Barcelona", "arrival_energy_kwh": 32.0, "departure_energy_kwh": 32.0},
+                {"node_id": "poi:1", "name": "Carregador", "arrival_energy_kwh": 6.0, "departure_energy_kwh": 28.0},
+                {"node_id": "destination", "name": "Madrid", "arrival_energy_kwh": 8.0, "departure_energy_kwh": 8.0},
+            ],
+        }
+        arcs_by_pair = {("origin", "poi:1"): StubArc(120.0), ("poi:1", "destination"): StubArc(100.0)}
+        with tempfile.TemporaryDirectory() as directory:
+            output = plotter.plot_battery_profile(result, arcs_by_pair, Path(directory) / "profile.png")
+            self.assertTrue(output.is_file())
+            self.assertEqual(output.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
 
 if __name__ == "__main__":
     unittest.main()
