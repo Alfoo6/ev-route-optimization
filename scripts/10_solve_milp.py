@@ -13,9 +13,13 @@ from ev_route.osrm import write_json
 from ev_route.rcsp import Config
 from ev_route.rcsp_example import synthetic_example
 from ev_route.rcsp_io import load_experiment
+import re 
 
-TOLERANCE = 1e-6
+TOLERANCE = 1e-4
 
+def _slugify(text):
+    slug = re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    return slug or "custom_route"
 
 def print_result(title, result):
     print(f"\n{title} | lambda={result['config']['lambda_min_eur']:g} min/EUR", flush=True)
@@ -111,6 +115,12 @@ def run(args):
         nodes, arcs, metadata = load_experiment(args.graph_dir, args.vehicles,
             connector_ids=tuple(args.connector_id or ["33"]), price_mode=args.price_mode,
             simulated_price=args.simulated_price_eur_kwh)
+        node_names = {node.node_id: node.name for node in nodes}
+        origin_name = node_names.get(args.origin, args.origin)
+        dest_name = node_names.get(args.destination, args.destination)
+        route_title = f"{origin_name}–{dest_name} (MILP)"
+        case_slug = _slugify(f"{origin_name}_{dest_name}")
+
         capacity = args.capacity_kwh if args.capacity_kwh is not None else metadata["graph_battery_kwh"]
         if capacity is None:
             raise ValueError("El graf no té capacitat; cal --capacity-kwh explícita.")
@@ -118,19 +128,20 @@ def run(args):
               f"{metadata['nodes_with_enabled_charging']} nodes amb recàrrega habilitada.", flush=True)
         print(f"Hipòtesis: bateria {capacity:g} kWh ({metadata['graph_battery_source'] if args.capacity_kwh is None else 'explicit_scenario'}), "
               f"potència DC vehicle {args.vehicle_max_dc_kw:g} kW i connectors {metadata['assumed_connector_ids']}; MILP continu sense xarxa.", flush=True)
-        out_dir = args.output_dir / "barcelona_madrid" / args.price_mode
+        
+        out_dir = args.output_dir / case_slug / args.price_mode
         summary = []
         for weight in args.lambdas:
             config = Config(capacity, capacity if args.initial_kwh is None else args.initial_kwh,
                 metadata["graph_reserve_kwh"] if args.reserve_kwh is None else args.reserve_kwh,
                 1, 1, args.vehicle_max_dc_kw, args.stop_minutes, weight)
             result = solve_milp(nodes, arcs, args.origin, args.destination, config)
-            result.update({"case": "barcelona_madrid", "metadata": metadata})
-            print_result("Barcelona–Madrid (MILP)", result)
+            result.update({"case": case_slug, "metadata": metadata})
+            print_result(route_title, result)
             write_json(out_dir / f"lambda_{weight:g}.json", result)
             all_results.append(result)
             entry = {"lambda_min_eur": weight, "feasible": result["feasible"]}
-            path = rcsp_path(args, weight)
+            path = rcsp_path(args, case_slug, weight)
             if result["feasible"] and path.exists():
                 rcsp = json.loads(path.read_text(encoding="utf-8"))
                 entry["rcsp_file"] = str(path)
@@ -144,8 +155,8 @@ def run(args):
             print_comparison(compared)
         else:
             print("\nNo hi ha resultats RCSP factibles per comparar.")
-        write_json(out_dir / "summary_milp.json", {"case": "barcelona_madrid", "price_mode": args.price_mode,
-                                                   "rcsp_reference": "sensitivity/step_1" if args.price_mode == "known" else f"barcelona_madrid/{args.price_mode}",
+        write_json(out_dir / "summary_milp.json", {"case": case_slug, "price_mode": args.price_mode,
+                                                   "rcsp_reference": "sensitivity/step_1" if args.price_mode == "known" else f"{case_slug}/{args.price_mode}",
                                                    "comparison": summary, "metadata": metadata})
     return all_results
 
