@@ -32,6 +32,23 @@ results/osrm/barcelona_madrid/   [GeoJSON i JSON del graf]
 results/rcsp/                    [solucions i validació contínua]
 ```
 
+El solucionador MILP també pot generar rutes contínues i exportar-les a JSON.
+Per representar una solució amb carreteres i límits de les 15 comunitats
+autònomes peninsulars:
+
+```powershell
+python -B scripts/07_build_route_graph.py --max-candidates 18 --corridor-km 20 --reserve-kwh 6 --output-dir results/osrm/barcelona_madrid
+python -B scripts/10_solve_milp.py --case real --lambdas 0
+python -B scripts/11_plot_best_route.py --result results/milp/barcelona_madrid/known/lambda_0.json
+```
+
+El mapa PNG es desa a `results/maps/best_route.png`; si ja existeix, s'escull
+automàticament `best_route_2.png`, `best_route_3.png`, etc., per no sobreescriure
+mapes anteriors. També pots indicar una ruta concreta amb `--output`.
+El traç de cada tram es recupera d'OSRM i es desa a la seva cau; el GeoJSON NUTS-2 2024 de GISCO es
+descarrega una vegada i es desa a `results/maps/`. `--offline` evita consultes
+a OSRM i exigeix que tant les geometries com els límits ja siguin locals.
+
 Amb els JSON ja disponibles, executa des de l'arrel del repositori:
 
 ```powershell

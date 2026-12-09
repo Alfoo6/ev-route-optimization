@@ -48,6 +48,8 @@ class MilpTests(unittest.TestCase):
         self.assertAlmostEqual(result["total_minutes"], total, places=6, msg="Temps total incorrecte.")
         self.assertAlmostEqual(result["cost_eur"], cost, places=6, msg="Cost incorrecte.")
         self.assertAlmostEqual(result["objective_min"], objective, places=6, msg="Objectiu incorrecte.")
+        self.assertIsInstance(result["mip_node_count"], int)
+        self.assertGreaterEqual(result["mip_node_count"], 0)
         self.assertAlmostEqual(result["charged_kwh"], 4.0, places=6)
         self.assertAlmostEqual(result["final_energy_kwh"], 2.0, places=6)
         self.assertTrue(result["validation"]["passed"])
