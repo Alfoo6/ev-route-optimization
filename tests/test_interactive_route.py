@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
-    "interactive_route", ROOT / "scripts/12_interactive_route.py"
+    "interactive_route", ROOT / "scripts/13_interactive_route.py"
 )
 interactive = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(interactive)
