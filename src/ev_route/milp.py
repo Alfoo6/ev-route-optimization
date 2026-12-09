@@ -53,7 +53,7 @@ def _trivial_result(mapping, origin, config, selected, started):
     node = mapping[origin]
     energy = config.initial_kwh
     return {"feasible": True, "config": asdict(config), "optimization_model": "exact MILP (scipy.optimize.milp, HiGHS)",
-            "solver_status": "trivial", "mip_gap": 0.0, "route": [origin],
+            "solver_status": "trivial", "mip_gap": 0.0, "mip_node_count": 0, "route": [origin],
             "visits": [{"node_id": origin, "name": node.name, "poi_id": node.poi_id,
                         "arrival_energy_kwh": energy, "departure_energy_kwh": energy}],
             "stops": [], "distance_km": 0.0, "driving_minutes": 0.0, "charging_minutes": 0.0,
@@ -185,6 +185,7 @@ def solve_milp(nodes, arcs, origin, destination, config):
     def infeasible(message):
         reached = _reachable(origin, feasible_arcs)
         return {"feasible": False, "config": asdict(config), "solver_status": "infeasible",
+                "mip_node_count": None,
                 "diagnosis": {"message": message, "candidate_stations": n, "feasible_arcs": na,
                               "nodes_reached": sorted(reached),
                               "destination_reachable": destination in reached,
@@ -280,9 +281,15 @@ def solve_milp(nodes, arcs, origin, destination, config):
                   integrality=integrality, bounds=Bounds(lower, upper),
                   options={"disp": False, "mip_rel_gap": 1e-9})
     status = _STATUS_NAMES.get(result.status, "other")
+    mip_node_count = getattr(result, "mip_node_count", None)
+    if mip_node_count is not None:
+        mip_node_count = int(mip_node_count)
     if result.x is None:
         out = infeasible("El solver no ha trobat cap solució factible: " + str(result.message))
         out["solver_status"] = status
+        out["mip_node_count"] = mip_node_count
+        gap = getattr(result, "mip_gap", None)
+        out["mip_gap"] = None if gap is None else float(gap)
         return out
 
     solution = result.x
@@ -294,7 +301,8 @@ def solve_milp(nodes, arcs, origin, destination, config):
     gap = getattr(result, "mip_gap", None)
     output = {"feasible": True, "config": asdict(config),
               "optimization_model": "exact MILP (scipy.optimize.milp, HiGHS); continuous energy, big-M, MTZ",
-              "solver_status": status, "mip_gap": None if gap is None else float(gap)}
+              "solver_status": status, "mip_gap": None if gap is None else float(gap),
+              "mip_node_count": mip_node_count}
     output.update(replay)
     output["selected_station_options"] = _selected_metadata(selected)
     output["computation_seconds"] = time.perf_counter() - started

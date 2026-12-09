@@ -36,7 +36,9 @@ def print_result(title, result):
               f"J MILP reproduït: {result['objective_min']:.3f} min equivalents.")
         print(f"Bateria final: {result['final_energy_kwh']:.3f} kWh; validació contínua: {result['validation']['passed']}.")
     gap = result.get("mip_gap")
-    print(f"Estat solver: {result['solver_status']}; gap MIP: {'n/d' if gap is None else f'{gap:.2e}'}; "
+    node_count = result.get("mip_node_count")
+    print(f"Estat solver: {result['solver_status']}; nodes HiGHS: {'n/d' if node_count is None else node_count}; "
+          f"gap MIP: {'n/d' if gap is None else f'{gap:.2e}'}; "
           f"càlcul: {result['computation_seconds']:.6f} s.", flush=True)
 
 
@@ -129,7 +131,8 @@ def run(args):
             print_result("Barcelona–Madrid (MILP)", result)
             write_json(out_dir / f"lambda_{weight:g}.json", result)
             all_results.append(result)
-            entry = {"lambda_min_eur": weight, "feasible": result["feasible"]}
+            entry = {"lambda_min_eur": weight, "feasible": result["feasible"],
+                     "mip_node_count": result.get("mip_node_count")}
             path = rcsp_path(args, weight)
             if result["feasible"] and path.exists():
                 rcsp = json.loads(path.read_text(encoding="utf-8"))
