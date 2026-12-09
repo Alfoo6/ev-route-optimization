@@ -14,3 +14,4 @@ data/processed/*
 results/
 
 model_matemàtic.*
+!model_matemàtic.tex
