@@ -49,6 +49,18 @@ El traç de cada tram es recupera d'OSRM i es desa a la seva cau; el GeoJSON NUT
 descarrega una vegada i es desa a `results/maps/`. `--offline` evita consultes
 a OSRM i exigeix que tant les geometries com els límits ja siguin locals.
 
+Per obrir una finestra interactiva amb origen, destinació i lambda ajustables:
+
+```powershell
+python -B scripts/12_interactive_route.py
+```
+
+La finestra mostra primer el resultat RCSP i, mentre calcula el MILP en segon
+pla, manté la ruta RCSP visible. Quan acaba, mostra també el mapa MILP en una
+pestanya separada. El primer ús d'una parella de ciutats construeix el graf amb
+OSRM; el graf es reutilitza en usos posteriors si les entrades no han canviat,
+i cada execució desa els seus JSON i mapes en una carpeta pròpia sota `results/`.
+
 Amb els JSON ja disponibles, executa des de l'arrel del repositori:
 
 ```powershell

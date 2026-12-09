@@ -44,13 +44,19 @@ class Config:
     vehicle_max_dc_kw: float = 150
     stop_minutes: float = 5
     lambda_min_eur: float = 0
+    destination_min_kwh: float | None = None
 
     def validate(self):
         for key, value in asdict(self).items():
+            if key == "destination_min_kwh" and value is None:
+                continue
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"Paràmetre no finit o negatiu: {key}.")
         if not (0 <= self.reserve_kwh <= self.initial_kwh <= self.capacity_kwh) or self.capacity_kwh <= self.reserve_kwh:
             raise ValueError("Cal reserva <= energia inicial <= capacitat, i capacitat > reserva.")
+        if (self.destination_min_kwh is not None
+                and not self.reserve_kwh <= self.destination_min_kwh <= self.capacity_kwh):
+            raise ValueError("La bateria mínima d'arribada ha d'estar entre la reserva i la capacitat.")
         if min(self.energy_step_kwh, self.charge_step_kwh, self.vehicle_max_dc_kw) <= 0:
             raise ValueError("Passos d'energia i potència del vehicle han de ser positius.")
         ratio = Decimal(str(self.charge_step_kwh)) / Decimal(str(self.energy_step_kwh))
@@ -114,6 +120,9 @@ def solve(nodes, arcs, origin, destination, config):
         outgoing[arc.source].append((arc, config.units(arc.energy_kwh, ROUND_CEILING)))
     increment = config.units(config.charge_step_kwh)
     start = (origin, config.available_units(config.initial_kwh), -1)
+    destination_min = (config.destination_min_kwh if config.destination_min_kwh is not None
+                       else config.reserve_kwh)
+    destination_min_units = config.units(destination_min - config.reserve_kwh, ROUND_CEILING)
     # Desempat: menys temps, després menys cost i menys parades.
     labels = {start: (0.0, 0.0, 0.0, 0)}
     parents = {}
@@ -141,11 +150,15 @@ def solve(nodes, arcs, origin, destination, config):
         settled.add(state)
         node_id, units, active = state
         if node_id == destination:
-            final = state
+            if units >= destination_min_units:
+                final = state
             break
         for arc, required in outgoing[node_id]:
             if required <= units:
-                target = (arc.target, units - required, -1)
+                remaining = units - required
+                if arc.target == destination and remaining < destination_min_units:
+                    continue
+                target = (arc.target, remaining, -1)
                 relax(state, target, arc.duration_min, 0, 0,
                       {"kind": "drive", **asdict(arc), "model_energy_before_kwh": config.energy(units),
                        "model_energy_after_kwh": config.energy(units - required),
@@ -260,6 +273,10 @@ def replay(nodes, actions, origin, destination, config):
             raise RuntimeError("La bateria real queda sota la cota discretitzada.")
     if visits[-1]["node_id"] != destination:
         raise RuntimeError("La ruta no arriba a la destinació.")
+    destination_min = (config.destination_min_kwh if config.destination_min_kwh is not None
+                       else config.reserve_kwh)
+    if energy < destination_min - 1e-8:
+        raise RuntimeError("La bateria final és inferior al mínim d'arribada.")
     charged = sum(stop["charged_kwh"] for stop in stops)
     residual = config.initial_kwh + charged - consumed - energy
     if abs(residual) > 1e-7:
@@ -271,4 +288,5 @@ def replay(nodes, actions, origin, destination, config):
             "objective_min": total + config.lambda_min_eur * cost, "final_energy_kwh": energy,
             "charged_kwh": charged, "consumed_kwh": consumed,
             "validation": {"passed": True, "continuous_replay": True, "minimum_energy_kwh": minimum,
-                           "maximum_energy_kwh": maximum, "energy_balance_error_kwh": residual}}
+                           "maximum_energy_kwh": maximum, "destination_minimum_kwh": destination_min,
+                           "energy_balance_error_kwh": residual}}
